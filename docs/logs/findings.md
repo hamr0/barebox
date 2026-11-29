@@ -479,3 +479,18 @@ Decision (user, 2026-11-29): after M11, one small release (the immediate 403 for
 Fact (read in `src/proxy.js` at m11 f9af01d): `handleConnect` calls `checkUpstream(host, gate, portNum)` at `src/proxy.js:987`, which resolves DNS at CONNECT time, before any gate decision. The plain-http calls are at `:676` and `:316`. If M14's host decision (deny list, first-contact ask) runs on the host name before `checkUpstream`, no hostname of an unchosen host reaches DNS, and an allowed host resolving early leaks nothing new. So M13's deferred-DNS socket rework (wait for the first inner request) is not needed. The M14 POC confirms the plain-http order first.
 
 Why M15 dropped: it only backs up M14 for allowed hosts, and a guessed threshold asks in every mode, so signed S3 links, OAuth redirects and cursors would raise false asks. Now a known gap (PRD section 10).
+
+## 2026-11-29: the 40-agent bench gate sits inside its own noise
+
+Alternating A/B, `npm run bench:agents`, worst case at 40 agents, load 5-9 (last m11 rounds 12-19):
+
+| Version | Runs (MB) | Mean |
+|---|---|---|
+| main 458de48 (bareguard 0.34.0) | 200.2, 200.4, 198.7, 237.7, 221.2, 207.8 | 211.0 |
+| main + bareguard 0.38.0 | 201.7, 211.5, 221.3, 205.8, 215.4, 209.7 | 210.9 |
+| m11 1d42284 | 211.2, 199.0, 247.0, 233.4, 210.9, 207.5 | 218.2 |
+
+- **The bareguard 0.34.0 → 0.38.0 bump costs nothing.** In `gate.js` only JSDoc changed. In `audit.js` the anchor drops `atStart`. `index.js` loads the rubric helpers once.
+- **The earlier "+8 MB on m11" is within noise:** about 7 MB on the means, and every version spans about 199-247 MB. One m11 run of six (247.0) went over the 245 MB gate.
+- **The swing is in the "after 3600 allows" reading,** which goes from about 120 to 150-169 MB on some runs of every version. That is RSS after a forced GC, not held state.
+- **Decided (user, Nov 29):** after this release the bench gates on the median of 3 runs and reports peak heap beside RSS (the measuring rule: per-process VmHWM and peak heap, not RSS alone). Until then, one failing run is rerun, not read as a regression.

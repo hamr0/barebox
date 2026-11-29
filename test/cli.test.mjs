@@ -186,6 +186,27 @@ describe('sbx approve/deny id validation + pending sanitizing (no sandbox needed
     }
   });
 
+  it('pending names the floor entry and prints the effect lines under the line', async () => {
+    const rt = mkdtempSync(join(tmpdir(), 'bb-floor-'));
+    const release = claimRuntime(rt);
+    try {
+      mkdirSync(join(rt, 'asks'), { recursive: true });
+      writeFileSync(join(rt, 'asks', 'h1.json'), JSON.stringify({
+        id: 'h1', agent: 'agent', method: 'POST', url: 'https://api.x.com/v1/charges', rule: 'flags.floor', bodyPreview: 'b',
+        floor: { kind: 'pay', entry: 'POST api.x.com/v1/charges' },
+        effect: { notRead: null, recipient: [{ path: 'to', value: 'a@d.test' }], amount: [{ path: 'amount', value: '4200' }], currency: [] },
+      }));
+      const r = await sbxCli(['pending'], { SBX_RUNTIME: rt });
+      const lines = r.stdout.split('\n');
+      assert.match(lines[0], / rule=flags\.floor floor=pay entry=POST api\.x\.com\/v1\/charges body=b$/);
+      assert.equal(lines[1], '   To: to=a@d.test');
+      assert.equal(lines[2], '   Amount: amount=4200');
+    } finally {
+      release();
+      rmSync(rt, { recursive: true, force: true });
+    }
+  });
+
   it('the first answer wins: a second approve/deny exits 1, "already answered", and writes nothing', async () => {
     const rt = mkdtempSync(join(tmpdir(), 'bb-first-'));
     const release = claimRuntime(rt);

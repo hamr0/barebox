@@ -2,8 +2,10 @@
 // fields in it, found by common field names (generic, no per-vendor rules).
 // Pure (no I/O). The caller passes the body text the body view produced.
 //
-// The rule: return EVERY match, shallowest path first, never only the first,
-// so a decoy top-level `to` can never hide a nested real recipient. A body
+// The rule: return every match up to LIST_MAX + 1, shallowest path first, never
+// only the first, so a decoy top-level `to` can never hide a nested real
+// recipient. A list that reaches LIST_MAX + 1 means "more than LIST_MAX": the
+// caller lists none of them (too many to tell the real one). A body
 // that cannot be read says why in `notRead` instead of showing nothing.
 import { maskCards } from './cardscan.js';
 
@@ -13,6 +15,9 @@ const NAMES = {
   currency: new Set(['currency', 'currency_code']),
 };
 const VALUE_CAP = 200;
+const PATH_CAP = 200;
+/** The one limit: a kind with more than this many matches is shown as "more than LIST_MAX", never as a list. Each kind keeps at most LIST_MAX + 1. */
+export const LIST_MAX = 5;
 
 /**
  * @typedef {object} EffectField
@@ -52,7 +57,8 @@ function kindOf(name) {
  * @param {unknown} value
  */
 function add(out, kind, path, value) {
-  out[kind].push({ path, value: maskCards(String(value)).slice(0, VALUE_CAP) });
+  if (out[kind].length > LIST_MAX) return;
+  out[kind].push({ path: path.slice(0, PATH_CAP), value: maskCards(String(value)).slice(0, VALUE_CAP) });
 }
 
 /**
@@ -69,10 +75,10 @@ function walkJson(out, root) {
   for (let i = 0; i < queue.length; i++) {
     const { v, path, key } = queue[i];
     if (Array.isArray(v)) {
-      v.forEach((item, n) => queue.push({ v: item, path: `${path}[${n}]`, key }));
+      v.forEach((item, n) => queue.push({ v: item, path: path.length >= PATH_CAP ? path : `${path}[${n}]`.slice(0, PATH_CAP), key }));
     } else if (v !== null && typeof v === 'object') {
       for (const k of Object.keys(v)) {
-        queue.push({ v: /** @type {Record<string, unknown>} */ (v)[k], path: path ? `${path}.${k}` : k, key: k });
+        queue.push({ v: /** @type {Record<string, unknown>} */ (v)[k], path: path.length >= PATH_CAP ? path : (path ? `${path}.${k}` : k).slice(0, PATH_CAP), key: k });
       }
     } else if (v !== null && key !== null) {
       const kind = kindOf(key);

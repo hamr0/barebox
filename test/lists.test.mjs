@@ -120,4 +120,24 @@ describe('floorList (M11)', () => {
     assert.throws(() => floorList({ send: ['POST nopath.com'] }), /endpoint list/);
     assert.throws(() => floor.match('POST', 'a..b', 'https://a..b/'), TypeError);
   });
+
+  it('endpoint spellings: case, %XX of unreserved chars and ;params still hit, and the entry comes back as written', () => {
+    const E = 'POST api.x.com/v1/charges';
+    const l = floorList({ pay: [E] });
+    for (const p of ['/v1/charges', '/v1/%63harges', '/V1/charges', '/v1/charges;x=1']) {
+      assert.equal(l.match('POST', 'api.x.com', `https://api.x.com${p}`)?.entry, E, p);
+    }
+    for (const p of ['/v1/charges%2Fx', '/v1/other']) assert.equal(l.match('POST', 'api.x.com', `https://api.x.com${p}`), null, p);
+    const T = 'POST api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json';
+    const t = floorList({ send: [T] });
+    assert.deepEqual(t.match('POST', 'api.twilio.com', 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages.json'), { kind: 'send', entry: T });
+    assert.equal(t.match('POST', 'api.twilio.com', 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages'), null, 'a suffix is a different path');
+  });
+
+  it('M9 stays exact: an endpointList (the model list) does not match a different case', () => {
+    const l = endpointList(['POST api.anthropic.com/v1/messages']);
+    assert.equal(l.match('POST', 'https://api.anthropic.com/v1/messages'), 'POST api.anthropic.com/v1/messages');
+    assert.equal(l.match('POST', 'https://api.anthropic.com/V1/messages'), null);
+    assert.equal(l.match('POST', 'https://api.anthropic.com/v1/%6dessages'), null);
+  });
 });

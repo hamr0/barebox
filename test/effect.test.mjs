@@ -2,7 +2,7 @@
 // Pure unit tests, no sockets.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { findEffect } from '../src/effect.js';
+import { findEffect, LIST_MAX } from '../src/effect.js';
 
 const JSON_T = 'application/json';
 const FORM_T = 'application/x-www-form-urlencoded';
@@ -91,5 +91,18 @@ describe('findEffect', () => {
     const e = findEffect(JSON.stringify({ to: '4111111111111111', total: 'x'.repeat(500) }), JSON_T, 'plain');
     assert.equal(e.recipient[0].value, '************1111');
     assert.equal(e.amount[0].value.length, 200);
+  });
+
+  it('a 64 KB body of 32000 recipients keeps exactly LIST_MAX + 1 (6)', () => {
+    assert.equal(LIST_MAX, 5);
+    const e = findEffect(`{"to":[${Array(32000).fill(1).join(',')}]}`, JSON_T, 'plain');
+    assert.equal(e.recipient.length, 6);
+    assert.equal(findEffect(JSON.stringify({ to: [1, 2, 3, 4, 5] }), JSON_T, 'plain').recipient.length, 5);
+  });
+
+  it('a 30000-deep nested array keeps every path at 200 chars or less', () => {
+    const e = findEffect(`{"to":${'['.repeat(30000)}1${']'.repeat(30000)}}`, JSON_T, 'plain');
+    assert.equal(e.recipient.length, 1);
+    assert.ok(e.recipient.every((f) => f.path.length <= 200), `longest ${Math.max(...e.recipient.map((f) => f.path.length))}`);
   });
 });

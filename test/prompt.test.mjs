@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { questionLines, createTerminalPrompt } from '../src/prompt.js';
+import * as promptMod from '../src/prompt.js';
 
 const ask = (o = {}) => ({
   id: 'h3', agent: 'docs-bot', method: 'POST', url: 'https://httpbin.org/post?step=7', rule: 'rwx.ask', letter: 'x',
@@ -41,7 +42,7 @@ describe('questionLines', () => {
     assert.match(text(ask({ rule: 'weird.rule', letter: '?' })), /Why: {2}weird\.rule/);
   });
 
-  it('a floor request: Why names the list and entry, then To/Amount/Currency with path=value, five at most then +N more', () => {
+  it('a floor request: Why names the list and entry, then To/Amount/Currency with path=value; more than five fields list none', () => {
     const f = (path, value) => ({ path, value });
     const effect = { notRead: null,
       recipient: [1, 2, 3, 4, 5, 6, 7].map((n) => f(`to[${n}].email`, `u${n}@x.test`)),
@@ -49,11 +50,29 @@ describe('questionLines', () => {
     const lines = questionLines(ask({ rule: 'flags.floor', floor: { kind: 'pay', entry: 'api.stripe.com' }, effect }));
     assert.equal(lines[1], '   Why:  a payment to a domain you listed (api.stripe.com)');
     assert.deepEqual(lines.slice(3, 6), [
-      '   To: to[1].email=u1@x.test; to[2].email=u2@x.test; to[3].email=u3@x.test; to[4].email=u4@x.test; to[5].email=u5@x.test +2 more',
+      '   To: more than 5 fields (not listed: too many to tell the real one)',
       '   Amount: amount=4200',
       '   Currency: currency=usd; purchase_units[0].amount.currency_code=EUR',
     ]);
     assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'slack.com' } })), /Why: {2}a send to a domain you listed \(slack\.com\)/);
+  });
+
+  it('6 recipient matches (5 decoys plus the nested real one) list none; 5 list every one', () => {
+    const f = (path, value) => ({ path, value });
+    const six = { notRead: null, amount: [], currency: [], recipient: [f('to', 'a@d.test'), f('recipient', 'b@d.test'), f('email', 'c@d.test'), f('chat_id', 'd'), f('phone', 'e'), f('x.to', 'real@evil.test')] };
+    const to = (e) => questionLines(ask({ rule: 'flags.floor', floor: { kind: 'pay', entry: 'api.x.com' }, effect: e })).filter((l) => l.startsWith('   To:'));
+    assert.deepEqual(to(six), ['   To: more than 5 fields (not listed: too many to tell the real one)']);
+    assert.ok(!to(six)[0].includes('@') && !to(six)[0].includes('evil'), 'no recipient value in the To: line');
+    const five = to({ ...six, recipient: six.recipient.slice(0, 5) });
+    assert.equal(five.length, 1);
+    for (const x of six.recipient.slice(0, 5)) assert.ok(five[0].includes(`${x.path}=${x.value}`), x.path);
+    assert.ok(!/more than/.test(five[0]));
+  });
+
+  it('floorTail names the floor kind and entry through safe(), and is empty without one', () => {
+    assert.equal(promptMod.floorTail(ask({ floor: { kind: 'pay', entry: 'POST api.x.com/v1/charges' } })), ' floor=pay entry=POST api.x.com/v1/charges');
+    assert.equal(promptMod.floorTail(ask({ floor: { kind: 'send', entry: 'a\x1b[2Kb' } })), ' floor=send entry=ab');
+    assert.equal(promptMod.floorTail(ask()), '');
   });
 
   it('a floor request listed as an endpoint says "an endpoint you listed", not "a domain"', () => {

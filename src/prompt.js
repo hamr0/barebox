@@ -9,6 +9,7 @@
 // once a hold is decided elsewhere nothing is written for it.
 import { safe } from './runtime.js';
 import { isEndpoint } from './lists.js';
+import { LIST_MAX } from './effect.js';
 
 const BODY_CHARS = 200;
 const EOL = /\r\n|\r|\n/;
@@ -30,25 +31,36 @@ export const paint = (on, codes, text) => (on ? `${codes}${text}${ANSI.reset}` :
 
 /** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect }} AskRecord */
 
-const EFFECT_SHOWN = 5;
-
 /**
  * The `To:` / `Amount:` / `Currency:` lines of a floor request, or one `Effect:` line saying why none was read.
+ * Up to LIST_MAX fields are all listed; more than that lists none (too many to tell the real one).
  *
  * @param {AskRecord['effect']} effect the ask's effect, absent when the request had no body
  * @param {boolean} color paint with ANSI escapes
  * @returns {string[]} zero or more lines
  */
-function effectLines(effect, color) {
+export function effectLines(effect, color) {
   if (!effect) return [];
   const { bold } = ANSI;
   if (effect.notRead !== null) return [`   ${paint(color, bold, 'Effect:')} not read (${safe(effect.notRead)})`];
   /** @type {[string, { path: string, value: string }[]][]} */
   const rows = [['To:', effect.recipient], ['Amount:', effect.amount], ['Currency:', effect.currency]];
   return rows.filter(([, f]) => f.length).map(([label, f]) => {
-    const shown = f.slice(0, EFFECT_SHOWN).map((x) => `${safe(x.path)}=${safe(x.value)}`).join('; ');
-    return `   ${paint(color, bold, label)} ${shown}${f.length > EFFECT_SHOWN ? ` +${f.length - EFFECT_SHOWN} more` : ''}`;
+    const shown = f.length > LIST_MAX
+      ? `more than ${LIST_MAX} fields (not listed: too many to tell the real one)`
+      : f.map((x) => `${safe(x.path)}=${safe(x.value)}`).join('; ');
+    return `   ${paint(color, bold, label)} ${shown}`;
   });
+}
+
+/**
+ * The ` floor=<kind> entry=<entry>` tail of a one-line ask (`sbx pending`, the non-terminal `ask` line); empty without a floor hit.
+ *
+ * @param {AskRecord} ask the parked request
+ * @returns {string} the tail, or ''
+ */
+export function floorTail(ask) {
+  return ask.floor ? ` floor=${safe(ask.floor.kind)} entry=${safe(ask.floor.entry)}` : '';
 }
 
 /**
