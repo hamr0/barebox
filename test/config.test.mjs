@@ -179,6 +179,23 @@ describe('config file', () => {
     assert.ok(err.stderr.includes(file) && err.stderr.includes('use "secrets" for it'), err.stderr);
   });
 
+  it('floor: valid lists load through resolveConfig, absent means no key, each bad shape names floor.<kind>[i]', () => {
+    const good = '{"floor":{"pay":["api.stripe.com","*.adyen.com","POST api.paypal.com/v2/checkout/orders"],"send":["POST slack.com/api/chat.postMessage"]}}';
+    const c = resolveConfig({}, { XDG_CONFIG_HOME: xdg(good).XDG_CONFIG_HOME });
+    assert.deepEqual(c.floor, { pay: ['api.stripe.com', '*.adyen.com', 'POST api.paypal.com/v2/checkout/orders'], send: ['POST slack.com/api/chat.postMessage'] });
+    assert.equal('floor' in loadConfig({ XDG_CONFIG_HOME: xdg().XDG_CONFIG_HOME }), false);
+    assert.deepEqual(loadConfig({ XDG_CONFIG_HOME: xdg('{"floor":{}}').XDG_CONFIG_HOME }).floor, {});
+    const bad = [['{"floor":[]}', /"floor" must be an object/], ['{"floor":{"nope":[]}}', /unknown field "nope"/],
+      ['{"floor":{"pay":"x.com"}}', /floor\.pay must be an array/], ['{"floor":{"pay":["ok.com",3]}}', /floor\.pay\[1\] must be a string/],
+      ['{"floor":{"send":["Stripe.com"]}}', /floor\.send\[0\]:/], ['{"floor":{"pay":["a.com:8080"]}}', /floor\.pay\[0\]:/],
+      ['{"floor":{"pay":["a.*.com"]}}', /floor\.pay\[0\]:/], ['{"floor":{"pay":["POST nopath.com"]}}', /floor\.pay\[0\]: endpoint list/],
+      ['{"floor":{"send":["a.com","get x.com/y"]}}', /floor\.send\[1\]: endpoint list/]];
+    for (const [text, re] of bad) {
+      const { XDG_CONFIG_HOME, file } = xdg(text);
+      assert.throws(() => loadConfig({ XDG_CONFIG_HOME }), (e) => e.message.includes(file) && re.test(e.message), text);
+    }
+  });
+
   it('bad JSON is refused, naming the file', () => {
     const { XDG_CONFIG_HOME, file } = xdg('{not json');
     assert.throws(() => loadConfig({ XDG_CONFIG_HOME }),

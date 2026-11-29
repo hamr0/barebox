@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MODES } from './policy.js';
+import { floorList } from './lists.js';
 
 const DEFAULTS = { mode: 'auto', localLlm: [], labels: [], tenants: {} };
 
@@ -65,6 +66,20 @@ const checkSecrets = (v) => {
   return null;
 };
 
+/** @param {unknown} v @returns {string|null} the error for a `floor` value, or null */
+const checkFloor = (/** @type {any} */ v) => {
+  if (!isObj(v)) return 'must be an object of { pay?, send? }, each an array of hosts, "*.domain" or "METHOD host/path"';
+  for (const [k, list] of Object.entries(v)) {
+    if (k !== 'pay' && k !== 'send') return `has unknown field "${k}"`;
+    if (!Array.isArray(list)) return `floor.${k} must be an array`;
+    for (const [i, e] of list.entries()) {
+      if (typeof e !== 'string') return `floor.${k}[${i}] must be a string`;
+      try { floorList({ [k]: [e] }); } catch (err) { return `floor.${k}[${i}]: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  }
+  return null;
+};
+
 /** Validators by key; each returns an error string or null. */
 const KEYS = {
   mode: (v) => (MODES.includes(v) ? null : `must be one of ${MODES.join(', ')}`),
@@ -78,6 +93,7 @@ const KEYS = {
   tenants: (v) => (v !== null && typeof v === 'object' && !Array.isArray(v)
     && Object.values(v).every((a) => Array.isArray(a) && a.length > 0 && a.every(isHttpUrl))
     ? null : 'must be an object of vendor -> non-empty array of http(s) URLs'),
+  floor: checkFloor,
   env: checkEnv,
   secrets: checkSecrets,
 };
@@ -97,7 +113,7 @@ export function configPath(env = process.env) {
  * Read the config file over the defaults. No file means defaults.
  *
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} naming the file (and the key) on invalid JSON, an unknown key or a bad value
  */
 export function loadConfig(env = process.env) {
@@ -139,7 +155,7 @@ export function loadConfig(env = process.env) {
  * @param {string} [flags.mode] `--mode`
  * @param {string} [flags.hold] `--hold` (`"never"` or a positive integer of seconds, as typed)
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} as {@link loadConfig}
  */
 export function resolveConfig(flags = {}, env = process.env) {

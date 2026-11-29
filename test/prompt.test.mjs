@@ -41,6 +41,30 @@ describe('questionLines', () => {
     assert.match(text(ask({ rule: 'weird.rule', letter: '?' })), /Why: {2}weird\.rule/);
   });
 
+  it('a floor request: Why names the list and entry, then To/Amount/Currency with path=value, five at most then +N more', () => {
+    const f = (path, value) => ({ path, value });
+    const effect = { notRead: null,
+      recipient: [1, 2, 3, 4, 5, 6, 7].map((n) => f(`to[${n}].email`, `u${n}@x.test`)),
+      amount: [f('amount', '4200')], currency: [f('currency', 'usd'), f('purchase_units[0].amount.currency_code', 'EUR')] };
+    const lines = questionLines(ask({ rule: 'flags.floor', floor: { kind: 'pay', entry: 'api.stripe.com' }, effect }));
+    assert.equal(lines[1], '   Why:  a payment to a domain you listed (api.stripe.com)');
+    assert.deepEqual(lines.slice(3, 6), [
+      '   To: to[1].email=u1@x.test; to[2].email=u2@x.test; to[3].email=u3@x.test; to[4].email=u4@x.test; to[5].email=u5@x.test +2 more',
+      '   Amount: amount=4200',
+      '   Currency: currency=usd; purchase_units[0].amount.currency_code=EUR',
+    ]);
+    assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'slack.com' } })), /Why: {2}a send to a domain you listed \(slack\.com\)/);
+  });
+
+  it('a floor request whose body was not read gives one Effect line; an empty list gives no line; values are sanitized', () => {
+    const none = { recipient: [], amount: [], currency: [], notRead: 'body over 64 KB' };
+    assert.ok(text(ask({ effect: none })).includes('\n   Effect: not read (body over 64 KB)\n'));
+    const some = { notRead: null, recipient: [], amount: [{ path: 'amount', value: '5\x1b[2J' }], currency: [] };
+    const t = text(ask({ effect: some }));
+    assert.ok(t.includes('   Amount: amount=5') && !/To:|Currency:/.test(t) && !t.includes('\x1b'));
+    assert.ok(!/Effect:/.test(text(ask())));
+  });
+
   it('omits Data when empty, caps it at 200 chars, and drops the countdown when there is no deadline', () => {
     assert.ok(!/Data:/.test(text(ask({ bodyPreview: '' }))));
     const long = text(ask({ bodyPreview: 'a'.repeat(500) }));

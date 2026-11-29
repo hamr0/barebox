@@ -149,10 +149,11 @@ table. The mode picks the agent's rwx letters:
 is denied in every mode (`rwx.unlisted`). Without a label a request is the tool
 `http.<METHOD>` (see "Labels and model endpoints"). The gate runs with empty
 content patterns, so no word in a URL or method asks or denies on its own: the
-mode letters, the labels and the floor decide. The floor is two bareguard flags,
+mode letters, the labels and the floor decide. The floor is three bareguard flags,
 `cardLike` (a body of 64 KB or less holding a card number: 13-19 digits,
 optional single space or dash, first digit 2-6, Luhn-valid) and `paymentPath`
-(`/checkout`, `/payment`, `/orders`, `/purchase`); both ask in every mode,
+(`/checkout`, `/payment`, `/orders`, `/purchase`), and `floor` (`pay` or
+`send`: the request hit a `floor` config entry); all three ask in every mode,
 `trust` included. Nothing is denied because of a card. One exception: a call
 to a model endpoint (see "Labels and model endpoints") is never card-scanned,
 in any mode. `gzip` and `deflate` bodies are decoded for the scan and the ask preview (decoded output capped at 64 KB; the upstream still gets the original bytes); `br` and other encodings are scanned as sent. Bodies over 64 KB stream through unscanned. The body never enters the gate's action.

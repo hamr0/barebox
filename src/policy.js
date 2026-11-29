@@ -140,7 +140,7 @@ export function toolFor(matcher, tools, method, url, models) {
 }
 
 /** @type {Record<string, Record<string, 'ask' | 'deny'>>} */
-const FLAGS = { cardLike: { true: 'ask' }, paymentPath: { true: 'ask' } };
+const FLAGS = { cardLike: { true: 'ask' }, paymentPath: { true: 'ask' }, floor: { pay: 'ask', send: 'ask' } };
 
 /** Payment-destination path fragments: the URL-visible half of the floor (PRD section 2). */
 const PAYMENT_PATHS = ['/checkout', '/payment', '/orders', '/purchase'];
