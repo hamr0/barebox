@@ -56,6 +56,11 @@ describe('questionLines', () => {
     assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'slack.com' } })), /Why: {2}a send to a domain you listed \(slack\.com\)/);
   });
 
+  it('a floor request listed as an endpoint says "an endpoint you listed", not "a domain"', () => {
+    assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'POST httpbin.org/anything/mail/send' } })),
+      /Why: {2}a send to an endpoint you listed \(POST httpbin\.org\/anything\/mail\/send\)/);
+  });
+
   it('a floor request whose body was not read gives one Effect line; an empty list gives no line; values are sanitized', () => {
     const none = { recipient: [], amount: [], currency: [], notRead: 'body over 64 KB' };
     assert.ok(text(ask({ effect: none })).includes('\n   Effect: not read (body over 64 KB)\n'));

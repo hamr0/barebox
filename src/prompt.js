@@ -8,6 +8,7 @@
 // question open is dropped (so a `y` typed during h1 never approves h2), and
 // once a hold is decided elsewhere nothing is written for it.
 import { safe } from './runtime.js';
+import { isEndpoint } from './lists.js';
 
 const BODY_CHARS = 200;
 const EOL = /\r\n|\r|\n/;
@@ -70,7 +71,7 @@ export function questionLines(ask, now = Date.now(), color = false) {
         : `make a ${method} request to`;
   const rule = safe(ask.rule);
   const why = rule === 'flags.floor' && ask.floor
-    ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to a domain you listed (${safe(ask.floor.entry)})`
+    ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to ${isEndpoint(ask.floor.entry) ? 'an endpoint' : 'a domain'} you listed (${safe(ask.floor.entry)})`
     : rule === 'flags.cardLike' ? 'it contains what looks like a card number'
     : rule === 'flags.paymentPath' ? 'the address looks like a payment'
       : ask.letter === 'w' ? 'a change (reversible: the vendor says it can be undone)'

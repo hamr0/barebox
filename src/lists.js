@@ -86,7 +86,7 @@ export function endpointList(entries, makeMatcher = matcherFrom) {
 }
 
 /** `"METHOD host/path"` has a space; a host or `*.domain` entry never does. @param {unknown} e @returns {boolean} */
-const isEndpoint = (e) => typeof e === 'string' && e.includes(' ');
+export const isEndpoint = (e) => typeof e === 'string' && e.includes(' ');
 
 /**
  * Build the floor lists (M11): the domains the user listed for payments (`pay`)
