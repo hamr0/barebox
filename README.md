@@ -77,6 +77,22 @@ The mode (`sbx run --mode ...`) picks which letters pass without asking:
 
 **The floor asks in every mode, `trust` included:** a card number (Luhn) in a body of 64 KB or less, or a payment path (`/checkout`, `/payment`, `/orders`, `/purchase`).
 
+**Your own pay and send domains ask too.** List the payment and email or chat domains you use under `floor` in `~/.config/barebox/config.json`. Any write (a method other than `GET` or `HEAD`) to a listed domain asks in every mode, `trust` included; reads keep their letter and mode. barebox ships **no built-in entries**: it promises only what you list.
+
+```json
+{
+  "floor": {
+    "pay": ["api.stripe.com", "*.paypal.com", "*.adyen.com", "*.adyenpayments.com", "connect.squareup.com"],
+    "send": ["api.sendgrid.com", "api.mailgun.net", "api.postmarkapp.com", "api.resend.com", "hooks.slack.com",
+             "POST slack.com/api/chat.postMessage",
+             "POST gmail.googleapis.com/gmail/v1/users/{userId}/messages/send",
+             "POST api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"]
+  }
+}
+```
+
+An entry is a host, `*.domain` (subdomains only, never the bare domain), or `"METHOD host/path"` for one endpoint on a shared host, so other writes there keep their letter. The question names the recipient, amount and currency found in the body by common field names (`to`, `email`, `amount`, `currency` and a few more), each labelled with where it sits in the body, so a decoy field cannot hide the real one. When the body cannot be read (over 64 KB, multipart, an encoding barebox does not decode, bad JSON) the question says so and still asks; nothing is denied for that. A listed domain can't be loosened by a mode.
+
 ## What it blocks by default
 
 | Blocked | How |
