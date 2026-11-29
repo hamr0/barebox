@@ -471,3 +471,11 @@ Two pieces of public feedback after the 0.9.0 release and the hackathon submissi
 - Approval prompt: built from the request bytes (method, full URL, masked 4 KB body preview); the "Why" line is barebox's rule, not model text. Recipient and amount are not pulled out yet (a3).
 - Secrets: per-run placeholder, swapped after the gate, bound hosts only, HTTPS only, headers only, each swap logged without the value. Scope is per host, not per tool.
 - Decision (user, Nov 5): fix the read channel after the floor work, in order: DNS after the gate, URL data check, first-contact host ask, an optional egress allowlist key, and a README sentence on what is not covered yet (PRD, "Next", b1-b5).
+
+## 2026-11-29: plan after M11
+
+Decision (user, 2026-11-29): after M11, one small release (the immediate 403 for protocol upgrades and CONNECT inside a tunnel, plus M12), then M14 slimmed. M13 collapses into M14, M15 is dropped, M16 becomes an ordinary rwxmap pin bump. The PRD, section 9 "Plan after M11", has the full list.
+
+Fact (read in `src/proxy.js` at m11 f9af01d): `handleConnect` calls `checkUpstream(host, gate, portNum)` at `src/proxy.js:987`, which resolves DNS at CONNECT time, before any gate decision. The plain-http calls are at `:676` and `:316`. If M14's host decision (deny list, first-contact ask) runs on the host name before `checkUpstream`, no hostname of an unchosen host reaches DNS, and an allowed host resolving early leaks nothing new. So M13's deferred-DNS socket rework (wait for the first inner request) is not needed. The M14 POC confirms the plain-http order first.
+
+Why M15 dropped: it only backs up M14 for allowed hosts, and a guessed threshold asks in every mode, so signed S3 links, OAuth redirects and cursors would raise false asks. Now a known gap (PRD section 10).
