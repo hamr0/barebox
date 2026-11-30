@@ -257,6 +257,26 @@ describe('a refused request names its method and URL', () => {
       const asker = await waitFor(() => denyOf(t, p1), 'the asker deny line');
       assert.equal(asker.meta.method, 'GET');
       assert.equal(asker.meta.url, `http://slow.test${p1}`);
+      // slow.test was asked once: the waiter was refused with the asker, it did not ask again.
+      assert.equal(t.lines().filter((l) => l.phase === 'annotate' && l.verdict === 'hold' && l.meta?.url?.includes('slow.test')).length, 1);
+    });
+  });
+
+  it('a refused request\'s audit line masks userinfo and card numbers in the url, in where and meta', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    await withProxy({ proxyOpts: { hosts: { deny: ['denied.test'] } } }, async (t) => {
+      const status = await new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'GET',
+          path: `http://user:hunter2pass@denied.test/m-${id}?card=4111111111111111`, headers: { host: 'denied.test' } },
+        (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end();
+      });
+      assert.equal(status, 403);
+      const line = await waitFor(() => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'deny' && l.meta?.url?.includes(`m-${id}`)), 'the deny line');
+      assert.equal(line.meta.url, `http://***@denied.test/m-${id}?card=************1111`);
+      const raw = readFileSync(t.paths.audit, 'utf8').split('\n').filter((l) => l.includes(`m-${id}`)).join('\n');
+      assert.ok(raw.length > 0);
+      for (const leak of ['hunter2pass', 'user:', '4111111111111111']) assert.ok(!raw.includes(leak), `no ${leak} in the audit line`);
     });
   });
 });

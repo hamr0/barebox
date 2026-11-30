@@ -18,7 +18,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureCA, certFor, HOST_RE } from './certs.js';
-import { createCardScanner } from './cardscan.js';
+import { createCardScanner, maskCards } from './cardscan.js';
 import { ASK_BODY_LIMIT, DEFAULT_HOLD_MAX_BODY, bodyPreview, createHolds } from './holds.js';
 import { viewBody } from './bodyview.js';
 import { claimRuntime, ensurePrivateDir, runtimePaths } from './runtime.js';
@@ -41,6 +41,10 @@ function targetUrl(creq) {
     if (!host) return null;
     return new URL(`${/** @type {any} */ (creq.socket)[SECURE] === true ? 'https' : 'http'}://${host}${target}`);
   } catch { return null; }
+}
+/** The url as the audit may show it: userinfo whole to `***`, then card numbers masked (a string with no scheme gets the card mask only). @param {string} url */
+function maskUrl(url) {
+  return maskCards(url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i, '$1***@'));
 }
 const IP_RE = /^\d+\.\d+\.\d+\.\d+$/;
 // Hop-by-hop headers must not be forwarded: node's HTTP stack re-frames.
@@ -83,7 +87,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  *   DNS stub: replaces the wall's resolver so rebinding is testable. Production omits it.
  * @property {import('./secrets.js').Secret[]} [secrets] the loaded secrets (`loadSecrets`): a request carrying a secret's placeholder in a header gets the real value there only after the gate allowed it and only for a bound host; for any other host it is refused `403 denied: secret.host`. The value never reaches the audit file, an ask or an error body.
  * @property {number} [clientIdleMs] kill a client tunnel idle this long; never fires mid-request (default 60000)
- * @property {(entry: Record<string, unknown>) => Record<string, unknown>} [redact] log redaction hook, applied after built-in secret scrubbing; its result becomes the `meta` of an `annotate` line (default: identity)
+ * @property {(entry: Record<string, unknown>) => Record<string, unknown>} [redact] log redaction hook, applied after built-in secret scrubbing; its result becomes the `meta` of an `annotate` line, and the `url` it sees already has userinfo and card numbers masked (default: identity)
  */
 
 /**
@@ -128,7 +132,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  */
 
 /**
- * Start the front-door proxy. Every request is audited with its method and URL, and a request with a body also with its byte count and SHA-256 (never headers or body text); bytes go upstream untouched. Requests the hold rule
+ * Start the front-door proxy. Every request is audited with its method and URL, and a request with a body also with its byte count and SHA-256 (never headers or body text); barebox's own audit lines mask userinfo and card numbers in the URL, the gate's decision lines keep it as sent; bytes go upstream untouched. Requests the hold rule
  * flags park for a human decision instead of forwarding.
  *
  * @param {ProxyOptions} opts
@@ -245,8 +249,10 @@ export function createProxy(opts) {
     meta['reason'] = cut(meta['reason'], 200);
     return meta;
   };
-  /** @param {Record<string, unknown>} o */
-  async function writeLog(o) {
+  /** @param {Record<string, unknown>} o0 */
+  async function writeLog(o0) {
+    // One writer of the masked url: `where` and `meta` both read `o`.
+    const o = typeof o0['url'] === 'string' ? { ...o0, url: maskUrl(o0['url']) } : o0;
     const agent = typeof o['agent'] === 'string' ? o['agent'] : null;
     // Never build a gate from here: a built one, else the sbx gate.
     const entry = agent ? gates.get(agent) : undefined;
@@ -1198,8 +1204,7 @@ export function createProxy(opts) {
   // listeners node would forward the upgrade as a GET, or close the socket with no reason.
   server.on('upgrade', (creq, sock) => {
     const t = creq.url || '';
-    const host = creq.headers.host ?? '';
-    denyRaw(sock, 403, 'denied: upgrade', /^https?:\/\//i.test(t) ? t : `${sock[SECURE] === true ? 'https' : 'http'}://${host}${t}`);
+    denyRaw(sock, 403, 'denied: upgrade', targetUrl(creq)?.toString() ?? t);
   });
   server.on('connect', (creq, sock) => { denyRaw(sock, 403, 'denied: connect', creq.url || ''); });
 
