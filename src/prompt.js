@@ -29,7 +29,7 @@ export const ANSI = { bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '
  */
 export const paint = (on, codes, text) => (on ? `${codes}${text}${ANSI.reset}` : text);
 
-/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect }} AskRecord */
+/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect, keyLast4?: string }} AskRecord */
 
 /**
  * The `To:` / `Amount:` / `Currency:` lines of a floor request, or one `Effect:` line saying why none was read.
@@ -64,6 +64,16 @@ export function floorTail(ask) {
 }
 
 /**
+ * The ` key=…<last 4>` tail of a one-line ask (`sbx pending`, the non-terminal `ask` line); empty unless the ask is a model call with another key.
+ *
+ * @param {AskRecord} ask the parked request
+ * @returns {string} the tail, or ''
+ */
+export function keyTail(ask) {
+  return ask.keyLast4 ? ` key=…${safe(ask.keyLast4)}` : '';
+}
+
+/**
  * Plain-language lines for one ask record. Every agent-controlled byte goes
  * through `safe()`.
  *
@@ -86,6 +96,7 @@ export function questionLines(ask, now = Date.now(), color = false) {
     ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to ${isEndpoint(ask.floor.entry) ? 'an endpoint' : 'a domain'} you listed (${safe(ask.floor.entry)})`
     : rule === 'flags.cardLike' ? 'it contains what looks like a card number'
     : rule === 'flags.paymentPath' ? 'the address looks like a payment'
+      : ask.keyLast4 ? `a model call with a key that is not this run's (…${safe(ask.keyLast4)})`
       : ask.letter === 'w' ? 'a change (reversible: the vendor says it can be undone)'
         : ask.letter === 'x' ? "a change barebox can't undo"
           : rule;

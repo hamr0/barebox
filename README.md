@@ -86,7 +86,6 @@ Then a payment stops like this, with the recipient, amount and currency pulled f
 barebox is a guardrail against mistakes and prompt-injected agents, not a VM. Known gaps (details in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#what-it-does-not-block)):
 
 - data in a `GET` URL, and data hidden in a hostname (DNS resolves before the gate);
-- model API calls with any key, an attacker's included;
 - bodies over 64 KB are not scanned for card numbers;
 - `~/.claude` stays readable.
 

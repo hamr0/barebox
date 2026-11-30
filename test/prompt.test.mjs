@@ -75,6 +75,11 @@ describe('questionLines', () => {
     assert.equal(promptMod.floorTail(ask()), '');
   });
 
+  it('keyTail shows only the last 4 through safe(), and is empty without a key', () => {
+    assert.equal(promptMod.keyTail(ask({ keyLast4: 'ab\x1b[2Kcd' })), ' key=…abcd');
+    assert.equal(promptMod.keyTail(ask()), '');
+  });
+
   it('a floor request listed as an endpoint says "an endpoint you listed", not "a domain"', () => {
     assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'POST httpbin.org/anything/mail/send' } })),
       /Why: {2}a send to an endpoint you listed \(POST httpbin\.org\/anything\/mail\/send\)/);

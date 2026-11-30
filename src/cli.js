@@ -38,7 +38,7 @@ import { resolveConfig } from './config.js';
 import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
 import { run as sandboxRun } from './run.js';
-import { createTerminalPrompt, paint, ANSI, effectLines, floorTail } from './prompt.js';
+import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail } from './prompt.js';
 import { DEFAULT_POLL_MS } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
 import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
@@ -271,7 +271,7 @@ async function run(args) {
     if (prompt?.ask(h)) { prompted.add(h.id); return; }
     const c = clean(h, ['id', 'agent', 'method', 'url', 'rule', 'bodyPreview']);
     if (json) out(JSON.stringify({ ev: 'ask', ...c }));
-    else out(`ask ${c.id} ${c.agent} ${c.method} ${c.url} rule=${c.rule}${floorTail(h)}`);
+    else out(`ask ${c.id} ${c.agent} ${c.method} ${c.url} rule=${c.rule}${floorTail(h)}${keyTail(h)}`);
   };
   const emitDecided = (e) => {
     if (!json && prompted.delete(e.id)) return;
@@ -426,7 +426,7 @@ async function pending(rest) {
       // Agent-controlled bytes (URL, rule, body preview): sanitized before
       // they reach the approver's terminal (see `safe`).
       const body = safe(h.bodyPreview).replace(/\s+/g, ' ').slice(0, 200);
-      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${safe(h.url)} (${waiting}s) rule=${safe(h.rule)}${floorTail(h)} body=${body}`);
+      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${safe(h.url)} (${waiting}s) rule=${safe(h.rule)}${floorTail(h)}${keyTail(h)} body=${body}`);
       for (const line of effectLines(h.effect, false)) out(line);
     }
     process.exit(0);

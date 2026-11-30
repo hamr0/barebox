@@ -17,7 +17,7 @@ Up to 40 sandboxes share one proxy. Each sandbox costs about 8 MB.
 
 Every request gets one letter:
 
-- **`r` read:** `GET`, `HEAD`, and calls to model APIs (Anthropic, OpenAI, a `localLlm` server).
+- **`r` read:** `GET`, `HEAD`, and calls to model APIs (Anthropic, OpenAI, a `localLlm` server). A call to Anthropic or OpenAI is free only with this run's key; any other key asks once, shown by its last 4 characters (in `trust` it passes).
 - **`w` reversible change:** only where an [rwxmap](https://github.com/hamr0/rwxmap) label for that API says the change can be undone.
 - **`x` can't be undone:** every other `POST`, `PUT`, `PATCH` and `DELETE` (send, pay, publish, push, delete). Any other method is denied.
 
@@ -78,6 +78,7 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 - **Any network but the proxy:** `--noproxy`, an unset proxy variable, a direct IP or a raw socket all fail. UDP and non-HTTP traffic are denied.
 - **Private and local addresses:** every resolved IP is checked, IPv6 spellings of IPv4 included. Names that don't resolve are refused.
 - **Real API keys:** the agent holds a placeholder, and the real key is added only after the gate allows the request (see "secrets").
+- **Protocol upgrades and tunnels in tunnels:** a WebSocket (or any `Upgrade`) request is refused at once with `403 denied: upgrade`, and a `CONNECT` inside a tunnel with `403 denied: connect`, in every mode and for every host. Nothing is dialed.
 - **Answering its own questions:** the ask and answer files live outside the sandbox and are masked from it.
 - **The config file:** the sandbox can't read `~/.config/barebox/`.
 
@@ -87,9 +88,9 @@ barebox is a guardrail against mistakes and prompt-injected agents, not a securi
 
 - **Data in a `GET` URL goes out free,** because reads are `r`.
 - **DNS resolves before the gate decides,** so data hidden in a hostname can leak.
-- **Model API calls pass with any key,** an attacker's included.
 - **Bodies over 64 KB are not scanned** for card numbers. `gzip` and `deflate` bodies are decoded for the scan, up to 64 KB of output. `br`, `zstd` and bodies that fail to decode are scanned as sent.
 - **`~/.claude` stays readable,** because Claude Code's sign-in refreshes itself.
+- **WebSocket is not supported:** it is refused, not relayed.
 - **Writes over local sockets** (a Postgres, a Docker daemon) are not on the undo layer.
 
 ## File changes: the undo layer
