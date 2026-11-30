@@ -313,6 +313,22 @@ describe('A4 one ask per host', () => {
       assert.equal(t.asks.length, 1);
     } finally { await t.close(); }
   });
+  it('a hold timeout denies every waiter at once: one ask, nothing remembered', T, async () => {
+    const holdMs = 600;
+    const t = await rig({ holdMs, proxyOpts: { hosts: { unknown: 'ask' } } });
+    try {
+      t.handler = () => new Promise(() => {}); // nobody answers
+      const t0 = Date.now();
+      const rs = await Promise.all(Array.from({ length: 5 }, () => plainReq(t, 'unix', 'tmo.test', HP)));
+      const took = Date.now() - t0;
+      assert.equal(t.asks.length, 1, 'one ask for all 5');
+      assert.deepEqual(rs.map((r) => r.status), [403, 403, 403, 403, 403]);
+      for (const r of rs) assert.match(r.text, /hold timeout/);
+      assert.ok(took < holdMs * 1.5, `all 5 answered within one hold window, took ${took} ms`);
+      assert.equal((await plainReq(t, 'unix', 'tmo.test', HP)).status, 403);
+      assert.equal(t.asks.length, 2, 'the timeout is not remembered: a new request asks again');
+    } finally { await t.close(); }
+  });
   it('a 17th waiter of one agent gets 429', { timeout: 40000 }, async () => {
     const t = await rig({ proxyOpts: { hosts: { unknown: 'ask' } } });
     try {

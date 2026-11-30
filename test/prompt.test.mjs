@@ -490,8 +490,9 @@ describe('first-contact host ask (M14)', () => {
     const url = `https://new.example.com/p?d=${'a'.repeat(1000)}`;
     const t = text(newHost({ url }));
     const line = t.split('\n').find((l) => l.includes('URL:'));
-    assert.ok(line.includes(`/p?d=${'a'.repeat(195)}… (${url.length} chars)`), line);
-    assert.ok(!line.includes('a'.repeat(200)), 'cut at 200 path+query characters');
+    const after = url.slice('https://'.length); // the 200-character budget starts after the scheme
+    assert.ok(line.includes(`https://${after.slice(0, 200)}… (${url.length} chars)`), line);
+    assert.ok(!line.includes(after.slice(0, 201)), 'cut at 200 characters after the scheme');
     // Other asks keep the full URL.
     assert.ok(text(ask({ url })).includes(url));
   });
@@ -503,6 +504,14 @@ describe('first-contact host ask (M14)', () => {
     const split = `https://new.example.com/${'a'.repeat(190)}?c=4111111111111111`;
     const line = text(newHost({ url: split })).split('\n').find((l) => l.includes('URL:'));
     assert.ok(!/4111|\d{5}/.test(line.replace(/\(\d+ chars\)/, '')), line);
+  });
+
+  it('masks and cuts userinfo too: a card number and a 3000-character password', () => {
+    const url = `http://4111111111111111:${'A'.repeat(3000)}@new.test/x`;
+    const u = promptMod.askUrl(newHost({ url }));
+    assert.ok(!/\d{13}/.test(u), u);
+    assert.ok(u.length <= 'http://'.length + 200 + ` … (${url.length} chars)`.length, `length ${u.length}`);
+    assert.match(u, new RegExp(`… \\(${url.length} chars\\)$`));
   });
 
   it('neutralises an escape sequence in the URL', () => {

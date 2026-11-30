@@ -519,7 +519,13 @@ export function createProxy(opts) {
   const rememberHost = (host, d) => { runHosts.set(host, d); };
   /** Hosts refused by `unknown: 'deny'` this run. @type {Set<string>} */
   const refusedHosts = new Set();
-  /** M14: one open ask per unknown host; parallel requests wait on it instead of asking again. @type {Map<string, Promise<void>>} */
+  /**
+   * M14: one open ask per unknown host; parallel requests wait on it instead of asking again. It settles with
+   * the leader's outcome: `'timeout'` (the hold timeout) denies the waiters at once, as M12's `settleKey`;
+   * any other value sends a waiter back to `hostDecision`.
+   *
+   * @type {Map<string, Promise<'allow'|'deny'|'timeout'|'none'>>}
+   */
   const hostAsks = new Map();
 
   /**
@@ -558,7 +564,7 @@ export function createProxy(opts) {
    *
    * @param {import('node:http').ServerResponse} cres @param {string} agent @param {string} method @param {string} urlStr @param {string} host
    * @param {import('node:http').IncomingMessage} creq
-   * @returns {Promise<{ outcome: string, reason?: string|null, rule?: string, asked: boolean, status: number|null }>}
+   * @returns {Promise<{ outcome: string, reason?: string|null, rule?: string, asked: boolean, status: number|null, timedOut: boolean }>}
    */
   async function askHost(creq, cres, agent, method, urlStr, host) {
     const rid = `r${++ridN}`;
@@ -572,7 +578,7 @@ export function createProxy(opts) {
       const d = await decideAction(g, { type: 'net', tool: 'net.host', url: urlStr, method, agent, rid, newHost: true });
       if (d.outcome === 'allow') rememberHost(host, 'allow');
       else if (ctx.asked && ctx.answered && !ctx.timedOut) rememberHost(host, 'deny');
-      return { ...d, asked: ctx.asked, status: ctx.status };
+      return { ...d, asked: ctx.asked, status: ctx.status, timedOut: ctx.timedOut };
     } finally {
       inflightCtx.delete(rid);
     }
@@ -868,18 +874,27 @@ export function createProxy(opts) {
         cres.off('close', onGone);
         release();
         if (r === 'gone') { discard(creq); return; }
+        if (r === 'timeout') {
+          // The hold timeout denies every waiter at once; nothing is remembered, so the next new request asks again.
+          discard(creq);
+          denyRes(cres, 403, 'denied: hold timeout');
+          return;
+        }
         hd = hostDecision(url.hostname);
         continue;
       }
-      /** @type {() => void} */
+      /** @type {(r: 'allow'|'deny'|'timeout'|'none') => void} */
       let endAsk = () => {};
-      hostAsks.set(hd.host, new Promise((r) => { endAsk = () => r(undefined); }));
+      hostAsks.set(hd.host, new Promise((r) => { endAsk = r; }));
       let d;
+      let settled = /** @type {'allow'|'deny'|'timeout'|'none'} */ ('none');
       try {
         d = await askHost(creq, cres, agent, method, urlStr, hd.host);
+        // A person's answer is remembered, so the waiters re-decide; the hold timeout denies them; after a cancel, a close or a failure (`'none'`) the host is still unknown, so the next waiter asks.
+        settled = d.timedOut ? 'timeout' : d.outcome === 'allow' ? 'allow' : 'deny';
       } finally {
         hostAsks.delete(hd.host);
-        endAsk();
+        endAsk(settled);
       }
       if (d.outcome !== 'allow') {
         discard(creq);

@@ -32,6 +32,8 @@ import { join } from "node:path";
 // then add the agent to it.
 const runtime = mkdtempSync(join(tmpdir(), "sbx-"));
 const proj = mkdtempSync(join(tmpdir(), "proj-"));
+// No `hosts` here, so every host passes with no first-contact ask. For asks pass `hosts: { unknown: "ask" }`
+// and a `gateFor`; `run()` and `sbx` ask by default.
 const proxy = createProxy({ runtime, port: 0, logFile: join(runtime, "mitm.log") });
 await proxy.ready;
 const child = launch({ runtime, agent: "fx", proj, command: ["bash", "-c", "echo hi"], socket: proxy.addAgent("fx"), caFile: proxy.caFile });
@@ -48,6 +50,8 @@ import { join } from "node:path";
 // The TCP port is opt-in for tests (bound to 127.0.0.1); agents connect
 // over their own unix socket: proxy.addAgent("fx") -> <runtime>/socks/fx.sock
 const runtime = mkdtempSync(join(tmpdir(), "sbx-"));
+// No `hosts` here, so every host passes with no first-contact ask. For asks pass `hosts: { unknown: "ask" }`
+// and a `gateFor`; `run()` and `sbx` ask by default.
 const proxy = createProxy({ runtime, port: 0, logFile: join(runtime, "mitm.log") });
 await proxy.ready;
 await proxy.close();

@@ -59,8 +59,9 @@ export function effectLines(effect, color) {
 const URL_CHARS = 200;
 
 /**
- * The URL of an ask, sanitized. For a first-contact host ask (`flags.newHost`) the path and query
- * have card numbers masked, then are cut to 200 characters and the full length is added, so a long query is visible but bounded.
+ * The URL of an ask, sanitized. For a first-contact host ask (`flags.newHost`) everything after the
+ * scheme (userinfo, host, path and query) has card numbers masked, then is cut to 200 characters and the
+ * full length is added, so a long URL is visible but bounded. The question's header line shows the true host.
  *
  * @param {AskRecord} ask the parked request
  * @returns {string} the URL text, safe for a terminal
@@ -68,7 +69,7 @@ const URL_CHARS = 200;
 export function askUrl(ask) {
   if (safe(ask.rule) !== 'flags.newHost') return safe(ask.url);
   const url = String(ask.url ?? '');
-  const head = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(url)?.[0] ?? '';
+  const head = /^[a-z][a-z0-9+.-]*:\/\//i.exec(url)?.[0] ?? '';
   // Mask card numbers before the cut, so a number the cut would split is still masked.
   const rest = maskCards(url.slice(head.length));
   return safe(rest.length > URL_CHARS ? `${head}${rest.slice(0, URL_CHARS)}… (${url.length} chars)` : `${head}${rest}`);
