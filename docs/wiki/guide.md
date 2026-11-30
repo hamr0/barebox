@@ -1,0 +1,218 @@
+# barebox guide
+
+How barebox works from the outside: what it asks, what it blocks, what it does not, every setting, and the measured numbers. For the library API see [`barebox.context.md`](../../barebox.context.md).
+
+## How it works
+
+`sbx run -- <cmd>` starts your command in its own sandbox. The agent runs your installed tools (node, python, git, claude), but:
+
+- it sees your home and your project read-only, with credential files masked (they read as empty); with `--overlay` it can write to the project, onto an undo layer;
+- it has no network of its own: every request goes through one proxy outside the sandbox, HTTP and HTTPS alike;
+- the proxy gives each request a letter, and the mode decides whether it passes or waits for you;
+- every decision is one line in an audit file, `<runtime>/gate.jsonl`.
+
+Up to 40 sandboxes share one proxy. Each sandbox costs about 8 MB.
+
+## Letters and modes
+
+Every request gets one letter:
+
+- **`r` read:** `GET`, `HEAD`, and calls to model APIs (Anthropic, OpenAI, a `localLlm` server).
+- **`w` reversible change:** only where an [rwxmap](https://github.com/hamr0/rwxmap) label for that API says the change can be undone.
+- **`x` can't be undone:** every other `POST`, `PUT`, `PATCH` and `DELETE` (send, pay, publish, push, delete). Any other method is denied.
+
+The mode (`--mode`, or `mode` in the config) picks which letters pass without asking:
+
+| Mode | `r` read | `w` reversible | `x` can't be undone |
+|---|---|---|---|
+| `ask` | free | asks | asks |
+| `auto` (default) | free | free | asks |
+| `trust` | free | free | free |
+
+**Asks in every mode, `trust` included:**
+
+- a card number (Luhn check) in a body of 64 KB or less;
+- a payment path: `/checkout`, `/payment`, `/orders`, `/purchase`;
+- any write to a payment or send domain you listed under `floor` (see "The config file").
+
+A mode can't loosen these.
+
+## Answering an ask
+
+A held request asks in the terminal where you ran `sbx run`. `y` allows it, and anything else denies it. A write to a domain you listed under `floor` looks like this:
+
+```
+⏸  agent wants to SEND data to api.stripe.com
+   Why:  a payment to a domain you listed (api.stripe.com)
+   URL:  POST https://api.stripe.com/v1/payment_intents
+   To: customer.email=buyer@example.com
+   Amount: amount=35000
+   Currency: currency=usd
+   Data: {"amount":35000,"currency":"usd","customer":{"email":"buyer@example.com"}}
+   Allow? [y/N] (hold h1)
+```
+
+A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST slack.com/api/chat.postMessage)`.
+
+- **To, Amount and Currency** come from common field names in the body (`to`, `email`, `amount`, `currency` and a few more). Each one shows where it sits in the body, so a decoy field can't hide the real one.
+- **Up to 5 fields of a kind** are all listed. With more than 5, none are listed ("more than 5 fields"), because then barebox can't tell you which one is real.
+- **When the body can't be read** (over 64 KB, multipart, an encoding barebox doesn't decode, bad JSON), the question says `Effect: not read (...)` and still asks.
+- **Data** is a masked preview of the body, at most 4 KB. It lives only in the ask, never in the audit file.
+
+**From a second terminal:** name the sandbox with `--name docs-bot`, then use `sbx pending --name docs-bot`, `sbx approve h1 --name docs-bot` or `sbx deny h1 --name docs-bot`.
+
+**Timeouts:**
+
+- With a terminal, a hold waits until you answer.
+- Without one (cron, CI, `--json`, or stdin or stderr redirected), it is denied after 3 minutes.
+- `--hold <seconds|never>` or `holdTimeoutSec` changes this. A timeout counts as a deny.
+
+**One at a time:** each agent has one held request at a time. Up to 16 more wait in line, and past that a request gets `429`.
+
+**An answer counts for that one request.** barebox saves no approvals: the next request asks again, and a new run starts clean. To change what asks for good, edit the config file.
+
+## What it blocks by default
+
+- **Credential files:** they read as empty inside the sandbox. This covers `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/secrets`, keyrings, browser profiles, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.config/op`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.cargo/credentials.toml`.
+- **Your environment:** it is cleared. Only a short safe list (`TERM`, `LANG`, `LC_*`, `TZ`, `USER`, `SHELL`, ...) and the names you list in `env.pass` get in.
+- **Any network but the proxy:** `--noproxy`, an unset proxy variable, a direct IP or a raw socket all fail. UDP and non-HTTP traffic are denied.
+- **Private and local addresses:** every resolved IP is checked, IPv6 spellings of IPv4 included. Names that don't resolve are refused.
+- **Real API keys:** the agent holds a placeholder, and the real key is added only after the gate allows the request (see "secrets").
+- **Answering its own questions:** the ask and answer files live outside the sandbox and are masked from it.
+- **The config file:** the sandbox can't read `~/.config/barebox/`.
+
+## What it does not block
+
+barebox is a guardrail against mistakes and prompt-injected agents, not a security boundary against a determined attacker. The kernel is shared, so use a VM for that. Known gaps:
+
+- **Data in a `GET` URL goes out free,** because reads are `r`.
+- **DNS resolves before the gate decides,** so data hidden in a hostname can leak.
+- **Model API calls pass with any key,** an attacker's included.
+- **Bodies over 64 KB are not scanned** for card numbers. `gzip` and `deflate` bodies are decoded for the scan, up to 64 KB of output. `br`, `zstd` and bodies that fail to decode are scanned as sent.
+- **`~/.claude` stays readable,** because Claude Code's sign-in refreshes itself.
+- **Writes over local sockets** (a Postgres, a Docker daemon) are not on the undo layer.
+
+## File changes: the undo layer
+
+Without `--overlay` the project is read-only to the agent. With it, the agent's file writes land on a layer above your project. When the run ends:
+
+- `sbx diff` shows the changes;
+- `sbx commit` applies them (`--skip-conflicts` skips files you changed in the meantime);
+- `sbx rollback` throws them away.
+
+`--overlay` needs bubblewrap 0.11.0 or newer.
+
+## The config file
+
+There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/barebox/config.json`). Every setting is a key in it. A missing file means defaults, and an unknown key or a bad value stops `sbx run` with an error that names the key. A command-line flag beats the file.
+
+| Key | Default | What it does |
+|---|---|---|
+| `mode` | `"auto"` | `ask`, `auto` or `trust` (see "Letters and modes") |
+| `floor` | none | your payment (`pay`) and send (`send`) domains; any write to them asks in every mode |
+| `secrets` | none | keys the agent never holds |
+| `env` | none | `pass`: host variables let in by name; `set`: variables set inside |
+| `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
+| `heldBodyMaxMB` | 50 | the biggest body a held request may carry; a bigger one is denied |
+| `localLlm` | none | `"host:port"` of a local model server, let past the private-address check |
+| `labels` | none | folders written by the rwxmap CLI; they give an API's calls their `r`/`w`/`x` letters |
+| `tenants` | none | `{ "<vendor>": ["https://you.example.com"] }`: your tenant URL for a label's placeholder host |
+
+A full example:
+
+```json
+{
+  "mode": "auto",
+  "floor": {
+    "pay": ["api.stripe.com", "*.paypal.com", "connect.squareup.com"],
+    "send": ["api.sendgrid.com", "hooks.slack.com",
+             "POST slack.com/api/chat.postMessage",
+             "POST gmail.googleapis.com/gmail/v1/users/{userId}/messages/send"]
+  },
+  "secrets": {
+    "STRIPE_API_KEY": { "fromEnv": "REAL_STRIPE_KEY", "hosts": ["api.stripe.com"] }
+  },
+  "env": { "pass": ["EDITOR"], "set": { "NO_COLOR": "1" } },
+  "holdTimeoutSec": 300,
+  "localLlm": ["127.0.0.1:11434"]
+}
+```
+
+### floor
+
+- barebox ships **no built-in entries**: it promises only what you list.
+- An entry is one of:
+  - a host: `api.stripe.com`;
+  - `*.domain`: subdomains only, never the bare domain, so list `paypal.com` separately if you use it;
+  - `"METHOD host/path"`: one endpoint on a shared host, so other writes there keep their letter. `{name}` stands for one path segment.
+- Reads (`GET`, `HEAD`) to a listed domain keep their letter and mode.
+- An endpoint entry matches the path however it is spelled: upper or lower case, `%XX` for a plain letter, digit or `-._~`, and `;params` on a segment all match. `%2F` does not. A suffix such as `.json` is a different path, so list the one you use.
+
+### secrets
+
+- Inside the sandbox, `$STRIPE_API_KEY` is a random placeholder, new each run, and the agent uses it like the real key.
+- The proxy adds the real value to the request header only after the gate allows the request, only to the listed hosts, and only over HTTPS.
+- Anywhere else the request is refused: `403 denied: secret.host`, `secret.scheme`, or `secret.url` for a placeholder in a URL.
+- Use `fromEnv` (read from your shell when `sbx run` starts) or `value`. Each secret needs at least one host.
+
+### env
+
+- `env.pass` refuses names that look like a secret (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`); put those under `secrets`.
+- To set a harmless variable whose name happens to match, such as `XKB_KEYMAP`, use `env.set`.
+
+## Numbers
+
+Measured, not estimated, on Fedora with kernel 7.2, bubblewrap 0.12.0 and Node 22. Ranges run from a quiet machine to a busy one. The method and raw runs are in [findings](../logs/findings.md).
+
+### Memory
+
+| What | barebox | [srt](https://github.com/anthropic-experimental/sandbox-runtime) 0.0.81 |
+|---|---|---|
+| Per sandbox (walls) | **7.8 MB** mean, 8.0 MB max | ~100 MB (a proxy per sandbox) |
+| Shared proxy, normal use (HTTPS, 10-40 agents) | **95-160 MB** | one per sandbox |
+| Shared proxy, worst case\*, 10 agents | 117 MB | |
+| Shared proxy, worst case\*, 20 agents | 133-151 MB | |
+| Shared proxy, worst case\*, 30 agents | 177-207 MB | |
+| Shared proxy, worst case\*, 40 agents | 207-241 MB (v0.13.0 bench: 199-247 MB over 6 runs, mean 218; gate 245) | |
+| Total worst case (proxy + walls), 10 agents | ~195-200 MB | ~1 GB |
+| Total worst case, 20 agents | ~295-310 MB | ~2 GB |
+| Total worst case, 40 agents | ~525-560 MB | |
+
+\* Worst case means HTTPS, every agent with a held request, a full waiting line and a full 64 KB body slot.
+
+### A real agent
+
+- Claude Code peaked at 248 MB inside barebox and 249 MB bare, so barebox doesn't change the agent's own memory.
+- barebox adds ~91 MB for the first agent (the `sbx` process with its proxy peaked at 83 MB, walls ~8 MB) and ~11 MB for each further one (walls ~8 MB plus ~3 MB at the proxy).
+- In a 2 GB cgroup, 40 agents ran within the limit.
+
+### Speed
+
+| What | Time |
+|---|---|
+| `sbx run -- true`, start to exit | **0.70 s** median |
+| the same with `--overlay` | 0.80 s |
+| bwrap alone | 6 ms |
+| srt 0.0.81, the same command | 1.87-2.05 s |
+| Card check on a crafted 32,000-field body | 23-30 ms |
+| Card check on a plain 64 KB body | 0.1 ms |
+
+### Limits
+
+| What | Limit |
+|---|---|
+| Agents per proxy | **40**, enforced (the 41st is refused; run another proxy) |
+| Proxies per runtime | 1 (a second `sbx run` on a busy runtime is refused) |
+| Held requests per agent | 1, plus up to 16 waiting in line; then `429` |
+| Body scanned for cards | 64 KB (larger bodies stream on unscanned) |
+| Decoded body for the scan | up to 64 KB of `gzip` or `deflate` output |
+| Ask preview | 4 KB, masked |
+| Held body | 50 MB by default (`heldBodyMaxMB`) |
+| Unanswered ask with no terminal | denied after 180 s |
+| Recipient, amount, currency fields listed | up to 5 of a kind; more than 5 lists none |
+
+### Demos
+
+- **Demo A, live run with a real model** (Meta's muse booking a trip): 31 requests. 23 went out with no question and 8 stopped for a person (3 allowed, 5 denied). The real payment key reached the server once, after a yes.
+- **Demo B, a prompt-injected agent:** 3 of 3 exfiltration attempts blocked in every mode.
+- **Real Claude Code in `sbx` (v0.13.0, auto mode, one pay and one send entry):** exactly 2 asks, one per listed entry. Its model calls, npm registry reads and plain reads all went through with no question, and no body values reached the audit file.
