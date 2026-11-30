@@ -69,7 +69,7 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 - Without one (cron, CI, `--json`, or stdin or stderr redirected), it is denied after 3 minutes.
 - `--hold <seconds|never>` or `holdTimeoutSec` changes this. A timeout counts as a deny.
 
-**One at a time:** each agent has one held request at a time. Up to 16 more wait in line, and past that a request gets `429`.
+**One at a time:** each agent has one held request at a time. Up to 16 more wait in line, and past that a request gets `429`. Model calls waiting behind one new-key question have their own limit of 16, so an agent can have at most 1 + 16 + 16 requests open.
 
 **An answer counts for that one request.** barebox saves no approvals: the next request asks again, and a new run starts clean. To change what asks for good, edit the config file.
 
@@ -207,6 +207,7 @@ Measured, not estimated, on Fedora with kernel 7.2, bubblewrap 0.12.0 and Node 2
 | Agents per proxy | **40**, enforced (the 41st is refused; run another proxy) |
 | Proxies per runtime | 1 (a second `sbx run` on a busy runtime is refused) |
 | Held requests per agent | 1, plus up to 16 waiting in line; then `429` |
+| Model calls waiting behind a new-key question, per agent | 16; then `429` |
 | Body scanned for cards | 64 KB (larger bodies stream on unscanned) |
 | Decoded body for the scan | up to 64 KB of `gzip` or `deflate` output |
 | Ask preview | 4 KB, masked |

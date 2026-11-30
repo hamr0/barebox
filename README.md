@@ -70,7 +70,7 @@ Then a payment stops like this, with the recipient, amount and currency pulled f
    Allow? [y/N] (hold h1)
 ```
 
-`y` allows it, anything else denies it (403, nothing leaves). An answer counts for that one request; nothing is saved.
+`y` allows it, anything else denies it (403, nothing leaves). An answer counts for that one request; nothing is saved. One held request per agent at a time; up to 16 more wait in line, plus up to 16 model calls waiting behind one new-key question; past either, `429`.
 
 ## Blocked by default
 
