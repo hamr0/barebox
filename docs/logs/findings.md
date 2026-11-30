@@ -509,3 +509,11 @@ Probe script: a node client inside `sbx run --name probe --hold 5` speaking raw 
 - **Inner CONNECT never reaches upstream already:** `src/proxy.js` has no `connect` listener on the inner `http.Server`, so node destroys the socket. The agent gets no reason, and nothing is audited.
 - **An upgrade is dialed upstream today:** the server has no `upgrade` listener either, so node hands it to the request handler, which gates it as a GET and forwards it. No channel opens (the header is stripped), but the agent gets a 301 or a hang instead of a reason.
 - **Fix shape:** an `upgrade` and a `connect` listener on the one server, each answering `403 denied: upgrade` / `403 denied: connect` at once, before `checkUpstream`, so nothing is dialed or resolved. Tests assert the exact status and a fast reply.
+
+## 2026-11-30 POC: Claude Code's model key (M12)
+
+Claude Code 2.1.332 on its subscription sign-in, inside `sbx run` (trust, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), on a scratch copy of 4f376f5 with one line logging a SHA-256 prefix of the key headers of each model call. Task: run `ls`, read `package.json`, answer.
+
+- Both model calls (`POST api.anthropic.com/v1/messages`) carried `Authorization: Bearer sk-ant-...` with the same hash; no `x-api-key`. Other traffic: 2 GETs to registry.npmjs.org.
+- The test could fail (two distinct keys, or a key in another header); it did not. So "ask once per new key" costs a Claude Code user one ask per run.
+- Not covered: an OAuth token refresh mid-run would bring a new token, so a second ask. Rare (long runs only); accepted under "a new key asks".
