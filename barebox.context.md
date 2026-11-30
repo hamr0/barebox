@@ -131,7 +131,7 @@ Its exit code mirrors the agent's.
 (positive integer) and `localLlm` (array of `"host:port"`). A flag beats the file, the file beats the default; an
 unknown key, bad value or bad JSON exits 2 naming the file and key. The file
 is hidden inside the sandbox wherever it resolves. The library does not read it.
-Two more keys, `labels` and `tenants`, are described under "Labels and model endpoints". Two more, `env` and `secrets`, are described under "Keys the agent never holds".
+Two more keys, `labels` and `tenants`, are described under "Labels and model endpoints". `floor` (`{ pay?: string[], send?: string[] }`) lists your own payment and send domains: an entry is a host, `*.domain` (subdomains only) or `"METHOD host/path"`; any write to a listed host, or the one listed endpoint, asks in every mode, `trust` included, and the question shows the recipient, amount and currency fields found in the body (labelled by path), or says why none was read. Each of the three lists in the effect holds at most 6 fields, and 6 means "more than 5": a list of more than 5 is shown as "more than 5 fields", none listed. Endpoint entries match the request path case-insensitively, with `%XX` of unreserved characters decoded and `;params` dropped; `sbx pending` shows the floor entry and the effect lines. There are no built-in entries; an absent `floor` lists nothing. Two more, `env` and `secrets`, are described under "Keys the agent never holds".
 
 ## Modes and the gate
 
@@ -149,10 +149,11 @@ table. The mode picks the agent's rwx letters:
 is denied in every mode (`rwx.unlisted`). Without a label a request is the tool
 `http.<METHOD>` (see "Labels and model endpoints"). The gate runs with empty
 content patterns, so no word in a URL or method asks or denies on its own: the
-mode letters, the labels and the floor decide. The floor is two bareguard flags,
+mode letters, the labels and the floor decide. The floor is three bareguard flags,
 `cardLike` (a body of 64 KB or less holding a card number: 13-19 digits,
 optional single space or dash, first digit 2-6, Luhn-valid) and `paymentPath`
-(`/checkout`, `/payment`, `/orders`, `/purchase`); both ask in every mode,
+(`/checkout`, `/payment`, `/orders`, `/purchase`), and `floor` (`pay` or
+`send`: the request hit a `floor` config entry); all three ask in every mode,
 `trust` included. Nothing is denied because of a card. One exception: a call
 to a model endpoint (see "Labels and model endpoints") is never card-scanned,
 in any mode. `gzip` and `deflate` bodies are decoded for the scan and the ask preview (decoded output capped at 64 KB; the upstream still gets the original bytes); `br` and other encodings are scanned as sent. Bodies over 64 KB stream through unscanned. The body never enters the gate's action.

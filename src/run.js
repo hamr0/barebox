@@ -65,6 +65,7 @@ import { loadSecrets } from './secrets.js';
  * @property {number} [heldBodyMaxBytes] cap on a held request's body, in bytes (default 52428800); over it the request is denied
  * @property {{ matcher: any, tools: Record<string, any>, dirs?: string[] }} [labels] the loaded label files (`loadLabels`); their folders are masked from the sandbox
  * @property {string[]} [allowLocal] exact `host:port` pairs (for example a local model server) that may pass the wall's private/loopback check (the `localLlm` setting)
+ * @property {{ pay?: string[], send?: string[] }} [floor] the config `floor` key (M11): hosts, `*.domain` or `"METHOD host/path"` entries that ask in every mode, `trust` included (see `createProxy`)
  * @property {object} [unsafeTestOnly] TEST-ONLY escape hatch, forwarded to the proxy (see `createProxy`): everything under it weakens the sandbox wall
  * @property {NodeJS.WritableStream} [stdout] where the agent's stdout goes (default process.stdout)
  * @property {NodeJS.WritableStream} [stderr] where the agent's stderr goes (default process.stderr)
@@ -89,6 +90,7 @@ import { loadSecrets } from './secrets.js';
  * @param {number} [opts.heldBodyMaxBytes] cap on a held request's body, in bytes (default 52428800); over it the request is denied
  * @param {{ matcher: any, tools: Record<string, any>, dirs?: string[] }|null} [opts.labels] the loaded label files (`loadLabels`); their folders are masked from the sandbox
  * @param {string[]} [opts.allowLocal] exact `host:port` pairs (for example a local model server) that may pass the wall's private/loopback check (the `localLlm` setting)
+ * @param {{ pay?: string[], send?: string[] }|null} [opts.floor] the config `floor` key (M11): hosts, `*.domain` or `"METHOD host/path"` entries that ask in every mode, `trust` included (see `createProxy`)
  * @param {object|null} [opts.unsafeTestOnly] TEST-ONLY escape hatch, forwarded to the proxy (see `createProxy`)
  * @param {NodeJS.WritableStream|null} [opts.stdout] where the agent's stdout goes (default process.stdout)
  * @param {NodeJS.WritableStream|null} [opts.stderr] where the agent's stderr goes (default process.stderr)
@@ -105,7 +107,7 @@ import { loadSecrets } from './secrets.js';
  */
 export async function run({ proj, command, mode = 'auto', onAsk = null,
   onEvent = null, runtime = null, agent = 'agent', timeoutMs, heldBodyMaxBytes,
-  allowLocal = [], labels = null, unsafeTestOnly = null, stdout = null, stderr = null,
+  allowLocal = [], floor = null, labels = null, unsafeTestOnly = null, stdout = null, stderr = null,
   overlay = false, overlayIgnore, secrets = null, env = null }) {
   if (typeof proj !== 'string' || !proj) throw new Error('run: proj must be a non-empty string');
   if (!fs.existsSync(proj)) throw new Error(`run: proj does not exist: ${proj}`);
@@ -143,7 +145,7 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
     : recordEvent;
 
   const proxy = createProxy({
-    runtime: rt, logFile: audit, allowLocal, unsafeTestOnly, secrets: loaded,
+    runtime: rt, logFile: audit, allowLocal, ...(floor ? { floor } : {}), unsafeTestOnly, secrets: loaded,
     ...(labels ? { labels } : {}),
     gateFor: (name, { humanChannel, tools }) => gateFor({ agent: name, mode, auditPath: audit, humanChannel, tools }),
     hold: { onAsk, timeoutMs, maxBody: heldBodyMaxBytes, onEvent: holdOnEvent },

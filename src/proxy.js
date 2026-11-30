@@ -24,6 +24,8 @@ import { viewBody } from './bodyview.js';
 import { claimRuntime, ensurePrivateDir, runtimePaths } from './runtime.js';
 import { paymentPath, toolFor, buildTools, modelTools, modelList, emptyMatcher } from './policy.js';
 import { checkUpstream } from './wall.js';
+import { floorList } from './lists.js';
+import { findEffect } from './effect.js';
 import { findPlaceholders, urlPlaceholders, applySecrets } from './secrets.js';
 import { Gate } from 'bareguard';
 
@@ -55,6 +57,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  * @property {(agent: string, ctx: { humanChannel: (event: any) => Promise<{ decision: 'allow' | 'deny', reason?: string }>, tools: Record<string, any> }) => GateLike | Promise<GateLike>} [gateFor] builds the gate that decides one agent's requests (called once per agent, and once for the TCP door's `tcp` agent); `ctx.humanChannel` is the hold queue and `ctx.tools` the runtime's one tools table, both to hand to a bareguard `Gate`. Omit it to forward everything.
  * @property {{ matcher: { match: (method: string, url: string) => { key: string, source: string } }, tools: Record<string, any> }} [labels] the loaded label files (see `loadLabels`); omitted means no labels, only the built-in model endpoints
  * @property {string[]} [allowLocal] exact `host:port` pairs (the `localLlm` setting) that may pass the wall's private/loopback check; any other local destination is still denied
+ * @property {{ pay?: string[], send?: string[] }} [floor] the config `floor` key (M11): a write to a listed host or `*.domain`, or a request matching a listed `"METHOD host/path"`, asks in every mode (the gate flag `floor`); the question shows the recipient, amount and currency found in the body. Omitted means no floor lists.
  * @property {HoldOptions} [hold] hold queue config (deadline, caps, ask seam)
  * @property {number} [upstreamTimeoutMs] give up on an upstream response after this (default 120000)
  * @property {object} [unsafeTestOnly] TEST-ONLY escape hatch: everything under
@@ -126,7 +129,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  */
 export function createProxy(opts) {
   const { logFile, runtime, port = null,
-    upstreamCa = null, hold = null, gateFor = null, allowLocal = [], labels = null,
+    upstreamCa = null, hold = null, gateFor = null, allowLocal = [], floor = null, labels = null,
     upstreamTimeoutMs = 120000, clientIdleMs = 60000,
     unsafeTestOnly = null, secrets = [],
     redact = (e) => e } = opts ?? {};
@@ -142,6 +145,7 @@ export function createProxy(opts) {
   const tools = buildTools(labels?.tools, [...allowLocal]);
   const models = modelTools(labels?.tools, [...allowLocal]);
   const modelEndpoints = modelList([...allowLocal]);
+  const floors = floorList(floor ?? {});
   if (!logFile) throw new Error('createProxy: logFile is required');
   if (typeof runtime !== 'string' || !runtime) throw new Error('createProxy: runtime is required');
   // One live proxy per runtime, enforced here: claimed before the hold
@@ -504,13 +508,14 @@ export function createProxy(opts) {
    * @property {string|null} heldId id of the held body file, once spooled
    * @property {((reason: string) => void)|null} endAsk end a not-yet-parked ask as a denial
    * @property {Buffer|null} decodedHead copy of the first 4 KB of a gzip/deflate body, decoded (the ask preview)
+   * @property {import('./effect.js').Effect|null} effect the recipient/amount/currency fields found in the body of a floor request (ask file only, never the audit); null when there is none
    */
 
   /**
    * The human channel (bareguard `humanChannel` shape): every gate's asks
    * come here. Finds the request by `event.action.rid`, then holds it.
    *
-   * @param {{ action?: { rid?: unknown }, rule?: string, rwxLetter?: string }} event
+   * @param {{ action?: { rid?: unknown, floor?: unknown, floorEntry?: unknown }, rule?: string, rwxLetter?: string }} event
    * @returns {Promise<{ decision: 'allow' | 'deny', reason?: string }>}
    */
   async function askHuman(event) {
@@ -528,7 +533,7 @@ export function createProxy(opts) {
    * when the client or the proxy goes away first.
    *
    * @param {RequestCtx} ctx the request
-   * @param {{ rule?: string, rwxLetter?: string }} event the gate's ask
+   * @param {{ rule?: string, rwxLetter?: string, action?: { floor?: unknown, floorEntry?: unknown } }} event the gate's ask
    * @returns {Promise<{ decision: 'allow' | 'deny', reason?: string }>}
    */
   function holdRequest(ctx, event) {
@@ -611,6 +616,8 @@ export function createProxy(opts) {
           // null: the reservation already expired and onExpire refused.
           parked = queue.add({ agent, method: ctx.method, url: ctx.url,
             preview: bodyPreview(ctx.decodedHead ?? ctx.tee.head), bodyBytes: ctx.tee.bytes,
+            effect: ctx.effect ?? undefined,
+            ...(event.action?.floor ? { floor: { kind: String(event.action.floor), entry: String(event.action.floorEntry) } } : {}),
             sock, note: event.rule ?? 'ask', letter: event.rwxLetter, finish,
             slot, arrivedAt: slot.arrivedAt }) !== null;
         };
@@ -746,23 +753,34 @@ export function createProxy(opts) {
         free = await takeWorkSlot(agent, cres);
       } else creq.resume();
       if (sock.destroyed) return;
+      // The floor (M11) needs no body to decide. A host the matcher cannot check is refused: it fails closed.
+      let floorHit;
+      try { floorHit = floors.match(method, url.hostname, urlStr); } catch {
+        discard(creq);
+        denyRes(cres, 403, 'denied: floor: host not checkable');
+        return;
+      }
       /** @type {RequestCtx} */
       const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee,
         hasBody, chunks: [], over: false, freeWork, asked: false, status: null, heldId: null,
-        endAsk: null, decodedHead: null };
+        endAsk: null, decodedHead: null, effect: null };
       // A model call is never card-scanned (user decision, Nov 2); the floor keeps every other request.
       const tool = toolFor(matcher, tools, method, urlStr, modelEndpoints);
       let cardLike = false;
       if (hasBody) {
         if (await readWorkBody(ctx)) return;
+        const scanCards = !models.has(tool);
         // Past 64 KB the body streams on unscanned (known gap).
-        if (!ctx.over && !models.has(tool)) {
-          cardLike = await scanBody(ctx);
+        if (ctx.over) {
+          if (floorHit) ctx.effect = findEffect('', undefined, 'over');
+        } else if (scanCards || floorHit) {
+          cardLike = await scanBody(ctx, scanCards, floorHit !== null);
         }
       }
       // The body never goes in the action: bareguard writes the action to its audit file.
       const action = { type: 'net', tool, url: urlStr, method, agent,
-        cardLike, paymentPath: paymentPath(urlStr), rid };
+        cardLike, paymentPath: paymentPath(urlStr), rid,
+        ...(floorHit ? { floor: floorHit.kind, floorEntry: floorHit.entry } : {}) };
       inflightCtx.set(rid, ctx);
       const g = await gateOf(agent);
       const d = await decideAction(g, action);
@@ -860,13 +878,17 @@ export function createProxy(opts) {
    * body or its decoded view outlives the scan (same reason as `readWorkBody`).
    *
    * @param {RequestCtx} ctx request context, chunks already read
-   * @returns {Promise<boolean>} true when the body looks like a card number
+   * @param {boolean} cards scan for card numbers (a model call is not scanned)
+   * @param {boolean} effect also find the effect fields (a floor request) and keep only that small result on `ctx.effect`
+   * @returns {Promise<boolean>} true when `cards` and the body looks like a card number
    */
-  async function scanBody(ctx) {
+  async function scanBody(ctx, cards, effect) {
     const body = Buffer.concat(ctx.chunks);
     const view = await viewBody(body, ctx.headers);
     // A copy, never a subarray: a subarray would keep the whole decoded buffer alive.
     if (view.state === 'decoded' || view.state === 'truncated') ctx.decodedHead = Buffer.from(view.text.subarray(0, ASK_BODY_LIMIT));
+    if (effect) ctx.effect = findEffect(view.text, String(ctx.headers['content-type'] ?? ''), view.state);
+    if (!cards) return false;
     // The raw bytes are always scanned; decoded output is scanned as well (one scanner per buffer).
     return createCardScanner().push(body) || (view.text !== body && createCardScanner().push(view.text));
   }

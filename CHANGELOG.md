@@ -4,11 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.13.0] - 2026-11-30
+
+### Docs
+
+- README: the suite section is now a short map of the bare suite (Hands / Rails / Apps) plus what this pairs well with, linking the full list on github.com/hamr0.
 
 ### Added
 
+- `floor` config key (`floor.pay`, `floor.send`): your own payment and email or chat domains ask in every mode, `trust` included, for any write (a method other than GET or HEAD) to a listed host or `*.domain`, or to a listed `"METHOD host/path"` endpoint. The question shows every recipient, amount and currency field found in a JSON or form body, labelled by its path (shallowest first), or says why none was read (body over 64 KB, multipart, undecoded encoding, bad JSON). No built-in entries: only what you list. A host the floor cannot check is refused with 403. The audit records the floor kind and entry, never body values.
 - New README demo GIF (`assets/demo.gif`): one unedited take of a scripted agent in a real `sbx run --mode auto --hold 8`, showing a free search, a payment allowed (real key swapped in only after the yes), an email allowed, a second payment denied, an unanswered upload denied after 8 s, and the end-of-run report. `examples/demo-gif/record.sh` records a take and fails unless the audit shows exactly those outcomes; `render.mjs` turns it into the GIF with ffmpeg (no new dependency).
+
+### Changed
+
+- bareguard pin 0.34.0 to 0.38.0 (the precompiled host-pattern matcher the floor uses).
+
+### Security
+
+- The floor's effect list cannot hide the real recipient: up to 5 recipient, amount or currency fields are all listed, and more than 5 lists none ("more than 5 fields") instead of a first few. Each list is capped while the body is read, and paths are cut at 200 characters, so a 64 KB body cannot make the question slow or large.
+- A floor endpoint entry matches the path however it is spelled: case, `%XX` of unreserved characters and `;params` no longer slip past it (`/v1/%63harges`, `/V1/charges`, `/v1/charges;x=1`). The model-endpoint list stays exact.
+- `sbx pending` and the non-terminal `ask` line name the floor entry (`floor=pay entry=...`), and `sbx pending` prints the recipient, amount and currency lines, so an approver in a second terminal sees what the same-terminal question shows.
 
 ### Removed
 

@@ -1,6 +1,6 @@
 {
   "name": "barebox",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Lightweight local sandbox for AI agents: every write undoable, nothing leaves the machine without passing the doorman.",
   "license": "Apache-2.0",
   "repository": {
@@ -50,7 +50,7 @@
     "typescript": "5"
   },
   "dependencies": {
-    "bareguard": "0.34.0",
+    "bareguard": "0.38.0",
     "rwxmap": "0.11.1"
   }
 }

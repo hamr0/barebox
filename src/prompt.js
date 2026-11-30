@@ -8,6 +8,8 @@
 // question open is dropped (so a `y` typed during h1 never approves h2), and
 // once a hold is decided elsewhere nothing is written for it.
 import { safe } from './runtime.js';
+import { isEndpoint } from './lists.js';
+import { LIST_MAX } from './effect.js';
 
 const BODY_CHARS = 200;
 const EOL = /\r\n|\r|\n/;
@@ -27,7 +29,39 @@ export const ANSI = { bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '
  */
 export const paint = (on, codes, text) => (on ? `${codes}${text}${ANSI.reset}` : text);
 
-/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null }} AskRecord */
+/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect }} AskRecord */
+
+/**
+ * The `To:` / `Amount:` / `Currency:` lines of a floor request, or one `Effect:` line saying why none was read.
+ * Up to LIST_MAX fields are all listed; more than that lists none (too many to tell the real one).
+ *
+ * @param {AskRecord['effect']} effect the ask's effect, absent when the request had no body
+ * @param {boolean} color paint with ANSI escapes
+ * @returns {string[]} zero or more lines
+ */
+export function effectLines(effect, color) {
+  if (!effect) return [];
+  const { bold } = ANSI;
+  if (effect.notRead !== null) return [`   ${paint(color, bold, 'Effect:')} not read (${safe(effect.notRead)})`];
+  /** @type {[string, { path: string, value: string }[]][]} */
+  const rows = [['To:', effect.recipient], ['Amount:', effect.amount], ['Currency:', effect.currency]];
+  return rows.filter(([, f]) => f.length).map(([label, f]) => {
+    const shown = f.length > LIST_MAX
+      ? `more than ${LIST_MAX} fields (not listed: too many to tell the real one)`
+      : f.map((x) => `${safe(x.path)}=${safe(x.value)}`).join('; ');
+    return `   ${paint(color, bold, label)} ${shown}`;
+  });
+}
+
+/**
+ * The ` floor=<kind> entry=<entry>` tail of a one-line ask (`sbx pending`, the non-terminal `ask` line); empty without a floor hit.
+ *
+ * @param {AskRecord} ask the parked request
+ * @returns {string} the tail, or ''
+ */
+export function floorTail(ask) {
+  return ask.floor ? ` floor=${safe(ask.floor.kind)} entry=${safe(ask.floor.entry)}` : '';
+}
 
 /**
  * Plain-language lines for one ask record. Every agent-controlled byte goes
@@ -48,7 +82,9 @@ export function questionLines(ask, now = Date.now(), color = false) {
       : method === 'DELETE' ? 'DELETE data on'
         : `make a ${method} request to`;
   const rule = safe(ask.rule);
-  const why = rule === 'flags.cardLike' ? 'it contains what looks like a card number'
+  const why = rule === 'flags.floor' && ask.floor
+    ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to ${isEndpoint(ask.floor.entry) ? 'an endpoint' : 'a domain'} you listed (${safe(ask.floor.entry)})`
+    : rule === 'flags.cardLike' ? 'it contains what looks like a card number'
     : rule === 'flags.paymentPath' ? 'the address looks like a payment'
       : ask.letter === 'w' ? 'a change (reversible: the vendor says it can be undone)'
         : ask.letter === 'x' ? "a change barebox can't undo"
@@ -63,6 +99,7 @@ export function questionLines(ask, now = Date.now(), color = false) {
     `   ${paint(color, bold, 'Why:')}  ${why}`,
     `   ${paint(color, bold, 'URL:')}  ${paint(color, cyan, `${method} ${safe(ask.url)}`)}`,
   ];
+  lines.push(...effectLines(ask.effect, color));
   const body = safe(ask.bodyPreview).slice(0, BODY_CHARS);
   if (body) lines.push(`   ${paint(color, bold, 'Data:')} ${paint(color, dim, body)}`);
   const tail = `(hold ${safe(ask.id)})${left === null || Number.isNaN(left) ? '' : `  — no answer in ${left} s means No`}`;

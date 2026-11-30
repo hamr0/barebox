@@ -38,7 +38,7 @@ import { resolveConfig } from './config.js';
 import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
 import { run as sandboxRun } from './run.js';
-import { createTerminalPrompt, paint, ANSI } from './prompt.js';
+import { createTerminalPrompt, paint, ANSI, effectLines, floorTail } from './prompt.js';
 import { DEFAULT_POLL_MS } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
 import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
@@ -218,7 +218,7 @@ async function run(args) {
     usage();
   }
   if (values.mode !== undefined && !MODES.includes(values.mode)) usage();
-  /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
+  /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
   let cfg;
   try {
     cfg = resolveConfig({ mode: values.mode, hold: values.hold });
@@ -271,7 +271,7 @@ async function run(args) {
     if (prompt?.ask(h)) { prompted.add(h.id); return; }
     const c = clean(h, ['id', 'agent', 'method', 'url', 'rule', 'bodyPreview']);
     if (json) out(JSON.stringify({ ev: 'ask', ...c }));
-    else out(`ask ${c.id} ${c.agent} ${c.method} ${c.url} rule=${c.rule}`);
+    else out(`ask ${c.id} ${c.agent} ${c.method} ${c.url} rule=${c.rule}${floorTail(h)}`);
   };
   const emitDecided = (e) => {
     if (!json && prompted.delete(e.id)) return;
@@ -295,7 +295,7 @@ async function run(args) {
     result = await sandboxRun({
       runtime, proj: process.cwd(), command, mode, timeoutMs,
       ...(name !== undefined ? { agent: name } : {}),
-      allowLocal: cfg.localLlm, labels, secrets: cfg.secrets, env: cfg.env,
+      allowLocal: cfg.localLlm, floor: cfg.floor, labels, secrets: cfg.secrets, env: cfg.env,
       ...(cfg.heldBodyMaxMB ? { heldBodyMaxBytes: cfg.heldBodyMaxMB * 1048576 } : {}),
       unsafeTestOnly: { allowLoopback: process.env.SBX_UNSAFE_TEST_ALLOW_LOOPBACK === '1' },
       overlay,
@@ -426,7 +426,8 @@ async function pending(rest) {
       // Agent-controlled bytes (URL, rule, body preview): sanitized before
       // they reach the approver's terminal (see `safe`).
       const body = safe(h.bodyPreview).replace(/\s+/g, ' ').slice(0, 200);
-      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${safe(h.url)} (${waiting}s) rule=${safe(h.rule)} body=${body}`);
+      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${safe(h.url)} (${waiting}s) rule=${safe(h.rule)}${floorTail(h)} body=${body}`);
+      for (const line of effectLines(h.effect, false)) out(line);
     }
     process.exit(0);
 }

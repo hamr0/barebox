@@ -293,6 +293,102 @@ describe('the floor asks in trust mode', () => {
   });
 });
 
+describe('M11: the domains you list ask in every mode and show the effect', () => {
+  const JSON_H = { 'content-type': 'application/json' };
+  const floorOf = (extra = {}) => ({ proxyOpts: { floor: { pay: ['127.0.0.1'], ...extra } } });
+  const mail = (to) => Buffer.from(JSON.stringify({ to, amount: 4200, currency: 'usd' }));
+
+  it('trust: a POST to a floor.pay host asks (flags.floor) and a GET to it passes free', { timeout: 20000 }, async () => {
+    await withProxy({ mode: 'trust', ...floorOf() }, async (t) => {
+      assert.equal((await t.send('plain', undefined, { method: 'GET' }).done).status, 200);
+      assert.equal(t.proxy.pending().length, 0, 'a GET never asks');
+      const { done } = t.send('plain', mail('a@x.test'), { headers: JSON_H });
+      const [h] = await t.parked();
+      assert.equal(h.rule, 'flags.floor');
+      assert.deepEqual(t.askOf(h.id).floor, { kind: 'pay', entry: '127.0.0.1' });
+      t.answer(h.id, { decision: 'deny' });
+      assert.equal((await done).status, 403);
+    });
+  });
+
+  it('trust: a floor.send endpoint entry asks, another path on that host does not', { timeout: 20000 }, async () => {
+    const entry = `POST 127.0.0.1:${up.port}/hook`;
+    await withProxy({ mode: 'trust', proxyOpts: { floor: { send: [entry] } } }, async (t) => {
+      const other = await t.send('plain', Buffer.from('m=1')).done;
+      assert.equal(other.status, 200);
+      assert.equal(t.proxy.pending().length, 0);
+      const { done } = t.send('hook', Buffer.from('m=1'));
+      const [h] = await t.parked();
+      assert.equal(h.rule, 'flags.floor');
+      assert.deepEqual(t.askOf(h.id).floor, { kind: 'send', entry });
+      t.answer(h.id, { decision: 'deny' });
+      assert.equal((await done).status, 403);
+    });
+  });
+
+  it('the ask file carries the effect with paths; the audit has floor and floorEntry and no body value', { timeout: 20000 }, async () => {
+    await withProxy({ mode: 'trust', ...floorOf() }, async (t) => {
+      const { done } = t.send('plain', mail('zed-unique@x.test'), { headers: JSON_H });
+      const [h] = await t.parked();
+      const ask = t.askOf(h.id);
+      assert.deepEqual(ask.effect, { notRead: null,
+        recipient: [{ path: 'to', value: 'zed-unique@x.test' }],
+        amount: [{ path: 'amount', value: '4200' }], currency: [{ path: 'currency', value: 'usd' }] });
+      t.answer(h.id, { decision: 'allow' });
+      assert.equal((await done).status, 200);
+      const text = readFileSync(t.paths.audit, 'utf8');
+      assert.ok(!text.includes('zed-unique@x.test'), 'no body value in the audit');
+      const checks = t.gateLines().filter((l) => l.action?.floor === 'pay');
+      assert.ok(checks.length >= 1);
+      assert.equal(checks[0].action.floorEntry, '127.0.0.1');
+      assert.ok(!JSON.stringify(t.gateLines().filter((l) => l.action?.rid === checks[0].action.rid)).includes('effect'));
+    });
+  });
+
+  it('a body over 64 KB asks and says it was not read', { timeout: 20000 }, async () => {
+    await withProxy({ mode: 'trust', ...floorOf() }, async (t) => {
+      const { done } = t.send('plain', Buffer.concat([Buffer.from('{"to":"a@x.test","pad":"'), filler(70000), Buffer.from('"}')]), { headers: JSON_H });
+      const [h] = await t.parked();
+      assert.equal(h.rule, 'flags.floor');
+      assert.deepEqual(t.askOf(h.id).effect, { recipient: [], amount: [], currency: [], notRead: 'body over 64 KB' });
+      t.answer(h.id, { decision: 'deny' });
+      await done;
+    });
+  });
+
+  it('a host the matcher cannot check fails closed: 403, no ask', { timeout: 20000 }, async () => {
+    // `a..b` is a valid URL host the wall resolves (stub) but hostMatcher refuses (double dot).
+    const unsafeTestOnly = { allowLoopback: true, resolveUpstream: async () => ['127.0.0.1'] };
+    await withProxy({ mode: 'trust', proxyOpts: { floor: { pay: ['127.0.0.1'] }, unsafeTestOnly } }, async (t) => {
+      const req = http.request({ host: '127.0.0.1', port: t.port, method: 'POST', path: `http://a..b:${up.port}/plain`, headers: { host: `a..b:${up.port}` } });
+      const done = new Promise((resolve, reject) => { req.on('response', (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, body: b })); }); req.on('error', reject); });
+      done.catch(() => {});
+      req.end('m=1');
+      const res = await done;
+      assert.equal(res.status, 403);
+      assert.equal(res.body.trim(), 'denied: floor: host not checkable');
+      assert.equal(t.proxy.pending().length, 0, 'no ask');
+      assert.ok(t.gateLines().every((l) => !l.action?.floor), 'no floor action reached the gate');
+    });
+  });
+
+  it('a request with no body asks with no effect; a floor hit on a model host still gets its effect', { timeout: 20000 }, async () => {
+    await withProxy({ mode: 'trust', proxyOpts: { floor: { pay: ['127.0.0.1'] }, allowLocal: [`127.0.0.1:${up.port}`] } }, async (t) => {
+      const bare = t.send('plain', undefined, { method: 'DELETE' });
+      const [h] = await t.parked();
+      assert.equal(h.rule, 'flags.floor');
+      assert.ok(!('effect' in t.askOf(h.id)));
+      t.answer(h.id, { decision: 'deny' });
+      await bare.done;
+      const model = t.send('v1/chat/completions', mail('m@x.test'), { headers: JSON_H });
+      const [h2] = await waitFor(() => (t.proxy.pending().length ? [t.proxy.pending()[0]] : null), 'the model call to park');
+      assert.equal(t.askOf(h2.id).effect.recipient[0].value, 'm@x.test');
+      t.answer(h2.id, { decision: 'deny' });
+      await model.done;
+    });
+  });
+});
+
 describe('the card floor reads gzip and deflate bodies (M10)', () => {
   const GZ = { 'content-encoding': 'gzip' };
   const model = () => ({ allowLocal: [`127.0.0.1:${up.port}`] });

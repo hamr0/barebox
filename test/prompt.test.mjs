@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { questionLines, createTerminalPrompt } from '../src/prompt.js';
+import * as promptMod from '../src/prompt.js';
 
 const ask = (o = {}) => ({
   id: 'h3', agent: 'docs-bot', method: 'POST', url: 'https://httpbin.org/post?step=7', rule: 'rwx.ask', letter: 'x',
@@ -39,6 +40,53 @@ describe('questionLines', () => {
     assert.match(text(ask({ letter: 'w' })), /Why: {2}a change \(reversible: the vendor says it can be undone\)/);
     assert.match(text(ask({ letter: 'x' })), /Why: {2}a change barebox can't undo/);
     assert.match(text(ask({ rule: 'weird.rule', letter: '?' })), /Why: {2}weird\.rule/);
+  });
+
+  it('a floor request: Why names the list and entry, then To/Amount/Currency with path=value; more than five fields list none', () => {
+    const f = (path, value) => ({ path, value });
+    const effect = { notRead: null,
+      recipient: [1, 2, 3, 4, 5, 6, 7].map((n) => f(`to[${n}].email`, `u${n}@x.test`)),
+      amount: [f('amount', '4200')], currency: [f('currency', 'usd'), f('purchase_units[0].amount.currency_code', 'EUR')] };
+    const lines = questionLines(ask({ rule: 'flags.floor', floor: { kind: 'pay', entry: 'api.stripe.com' }, effect }));
+    assert.equal(lines[1], '   Why:  a payment to a domain you listed (api.stripe.com)');
+    assert.deepEqual(lines.slice(3, 6), [
+      '   To: more than 5 fields (not listed: too many to tell the real one)',
+      '   Amount: amount=4200',
+      '   Currency: currency=usd; purchase_units[0].amount.currency_code=EUR',
+    ]);
+    assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'slack.com' } })), /Why: {2}a send to a domain you listed \(slack\.com\)/);
+  });
+
+  it('6 recipient matches (5 decoys plus the nested real one) list none; 5 list every one', () => {
+    const f = (path, value) => ({ path, value });
+    const six = { notRead: null, amount: [], currency: [], recipient: [f('to', 'a@d.test'), f('recipient', 'b@d.test'), f('email', 'c@d.test'), f('chat_id', 'd'), f('phone', 'e'), f('x.to', 'real@evil.test')] };
+    const to = (e) => questionLines(ask({ rule: 'flags.floor', floor: { kind: 'pay', entry: 'api.x.com' }, effect: e })).filter((l) => l.startsWith('   To:'));
+    assert.deepEqual(to(six), ['   To: more than 5 fields (not listed: too many to tell the real one)']);
+    assert.ok(!to(six)[0].includes('@') && !to(six)[0].includes('evil'), 'no recipient value in the To: line');
+    const five = to({ ...six, recipient: six.recipient.slice(0, 5) });
+    assert.equal(five.length, 1);
+    for (const x of six.recipient.slice(0, 5)) assert.ok(five[0].includes(`${x.path}=${x.value}`), x.path);
+    assert.ok(!/more than/.test(five[0]));
+  });
+
+  it('floorTail names the floor kind and entry through safe(), and is empty without one', () => {
+    assert.equal(promptMod.floorTail(ask({ floor: { kind: 'pay', entry: 'POST api.x.com/v1/charges' } })), ' floor=pay entry=POST api.x.com/v1/charges');
+    assert.equal(promptMod.floorTail(ask({ floor: { kind: 'send', entry: 'a\x1b[2Kb' } })), ' floor=send entry=ab');
+    assert.equal(promptMod.floorTail(ask()), '');
+  });
+
+  it('a floor request listed as an endpoint says "an endpoint you listed", not "a domain"', () => {
+    assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'POST httpbin.org/anything/mail/send' } })),
+      /Why: {2}a send to an endpoint you listed \(POST httpbin\.org\/anything\/mail\/send\)/);
+  });
+
+  it('a floor request whose body was not read gives one Effect line; an empty list gives no line; values are sanitized', () => {
+    const none = { recipient: [], amount: [], currency: [], notRead: 'body over 64 KB' };
+    assert.ok(text(ask({ effect: none })).includes('\n   Effect: not read (body over 64 KB)\n'));
+    const some = { notRead: null, recipient: [], amount: [{ path: 'amount', value: '5\x1b[2J' }], currency: [] };
+    const t = text(ask({ effect: some }));
+    assert.ok(t.includes('   Amount: amount=5') && !/To:|Currency:/.test(t) && !t.includes('\x1b'));
+    assert.ok(!/Effect:/.test(text(ask())));
   });
 
   it('omits Data when empty, caps it at 200 chars, and drops the countdown when there is no deadline', () => {

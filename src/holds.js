@@ -117,6 +117,8 @@ const MAX_WAITING_PER_AGENT = 16;
  * @property {string} letter the matched rwx letter, `'x'` when the ask names none
  * @property {string} bodyPreview request body preview, utf8, capped at ASK_BODY_LIMIT bytes, card numbers masked
  * @property {boolean} truncated true when the body exceeded ASK_BODY_LIMIT
+ * @property {{ kind: 'pay'|'send'|string, entry: string }} [floor] present when the request hit a domain the user listed in config `floor` (kind: which list, entry: the matching entry)
+ * @property {import('./effect.js').Effect} [effect] present on a floor request with a body: the recipient, amount and currency fields found in it (values masked for card numbers), or why it was not read
  * @property {number} waitingSec 0 at park; readers use the file mtime for a live value
  * @property {string|null} expiresAt ISO-8601 UTC deadline, or null when `timeoutMs: 'never'`
  */
@@ -383,6 +385,8 @@ export function createHolds({ log, timeoutMs = 120000,
       letter: entry.letter ?? 'x',
       bodyPreview: entry.preview,
       truncated: entry.bodyBytes > ASK_BODY_LIMIT,
+      ...(entry.floor ? { floor: entry.floor } : {}),
+      ...(entry.effect ? { effect: entry.effect } : {}),
       waitingSec: 0,
       // ISO-8601 UTC (not epoch ms): readable in `sbx pending` and logs.
       expiresAt: ms === null ? null : new Date(entry.t0 + ms).toISOString(),
@@ -521,7 +525,8 @@ export function createHolds({ log, timeoutMs = 120000,
      * parks nothing and returns `null`. Without `slot`, parks exactly as
      * before, without limit.
      *
-     * The entry carries the masked `preview` and the full `bodyBytes`, never
+     * The entry also carries `floor` and `effect` for a floor request (ask file only).
+     * It carries the masked `preview` and the full `bodyBytes`, never
      * the body itself (the proxy spooled it to `heldFile(id)`). `finish` is
      * the proxy's resolver for the request's pending ask: the queue never
      * calls it directly, `onApprove` / `onDeny` do.
@@ -529,7 +534,7 @@ export function createHolds({ log, timeoutMs = 120000,
      * @param {object} entry queue entry
      * @returns {string|null} hold id, or null for a finished slot
      */
-    add({ agent, method, url, preview = '', bodyBytes = 0, sock, note, letter, finish, slot, arrivedAt }) {
+    add({ agent, method, url, preview = '', bodyBytes = 0, effect, floor, sock, note, letter, finish, slot, arrivedAt }) {
       const hst = typeof slot === 'object' && slot !== null ? handleState.get(slot) : undefined;
       const s = slots.get(agent);
       if (slot && (!hst || hst.done || !s || s.holder !== slot)) return null;
@@ -537,7 +542,7 @@ export function createHolds({ log, timeoutMs = 120000,
       const ms = deadlineMs();
       const t0 = typeof arrivedAt === 'number' ? arrivedAt : Date.now();
       const entry = {
-        id, agent, method, url, preview, bodyBytes, sock, note, letter, finish, t0,
+        id, agent, method, url, preview, bodyBytes, effect, floor, sock, note, letter, finish, t0,
         slot: null,
         timer: ms === null ? null
           : setTimeout(() => settle(id, false, 'hold timeout'), Math.max(0, ms - (Date.now() - t0))),
