@@ -75,12 +75,34 @@ describe('questionLines', () => {
     assert.equal(promptMod.floorTail(ask()), '');
   });
 
+  it('keyTail shows only the last 4 through safe(), and is empty without a key', () => {
+    assert.equal(promptMod.keyTail(ask({ keyLast4: 'ab\x1b[2Kcd' })), ' key=…abcd');
+    assert.equal(promptMod.keyTail(ask()), '');
+  });
+
+  it('a model call with no key, or a key too short for a last 4, says so', () => {
+    assert.match(text(ask({ modelKey: 'none' })), /Why: {2}a model call with no key\n/);
+    assert.match(text(ask({ modelKey: 'other' })), /Why: {2}a model call with a key that is not this run's\n/);
+    assert.match(text(ask({ modelKey: 'other', keyLast4: 'WXYZ' })), /Why: {2}a model call with a key that is not this run's \(…WXYZ\)\n/);
+    assert.equal(promptMod.keyTail(ask({ modelKey: 'none' })), ' key=none');
+    assert.equal(promptMod.keyTail(ask({ modelKey: 'other' })), ' key=other');
+    assert.equal(promptMod.keyTail(ask({ modelKey: 'other', keyLast4: 'WXYZ' })), ' key=…WXYZ');
+  });
+
+  it('a floor request whose body was read but nothing recognised says so; a recognised amount alone adds no such line', () => {
+    const empty = { notRead: null, recipient: [], amount: [], currency: [] };
+    assert.ok(text(ask({ effect: empty })).includes('\n   Effect: body read, no recipient, amount or currency field recognised\n'));
+    assert.deepEqual(promptMod.effectLines(empty, false), ['   Effect: body read, no recipient, amount or currency field recognised']);
+    const amountOnly = { ...empty, amount: [{ path: 'amount', value: '5' }] };
+    assert.deepEqual(promptMod.effectLines(amountOnly, false), ['   Amount: amount=5']);
+  });
+
   it('a floor request listed as an endpoint says "an endpoint you listed", not "a domain"', () => {
     assert.match(text(ask({ rule: 'flags.floor', floor: { kind: 'send', entry: 'POST httpbin.org/anything/mail/send' } })),
       /Why: {2}a send to an endpoint you listed \(POST httpbin\.org\/anything\/mail\/send\)/);
   });
 
-  it('a floor request whose body was not read gives one Effect line; an empty list gives no line; values are sanitized', () => {
+  it('a floor request whose body was not read gives one Effect line; an unrecognised field list gives the recognised-nothing line only; values are sanitized', () => {
     const none = { recipient: [], amount: [], currency: [], notRead: 'body over 64 KB' };
     assert.ok(text(ask({ effect: none })).includes('\n   Effect: not read (body over 64 KB)\n'));
     const some = { notRead: null, recipient: [], amount: [{ path: 'amount', value: '5\x1b[2J' }], currency: [] };

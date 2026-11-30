@@ -119,6 +119,8 @@ const MAX_WAITING_PER_AGENT = 16;
  * @property {boolean} truncated true when the body exceeded ASK_BODY_LIMIT
  * @property {{ kind: 'pay'|'send'|string, entry: string }} [floor] present when the request hit a domain the user listed in config `floor` (kind: which list, entry: the matching entry)
  * @property {import('./effect.js').Effect} [effect] present on a floor request with a body: the recipient, amount and currency fields found in it (values masked for card numbers), or why it was not read
+ * @property {string} [keyLast4] present on a model call whose key is not this run's: the key's last 4 characters (never more)
+ * @property {'none'|'other'} [modelKey] present on a model call whose key is not this run's: 'none' (no key header) or 'other' (a key, possibly too short for a last 4)
  * @property {number} waitingSec 0 at park; readers use the file mtime for a live value
  * @property {string|null} expiresAt ISO-8601 UTC deadline, or null when `timeoutMs: 'never'`
  */
@@ -130,6 +132,24 @@ const MAX_WAITING_PER_AGENT = 16;
  */
 
 /**
+ * Write `text` to a fresh 0600 temp file next to `file` (parent made on demand).
+ * The caller renames or links it into place.
+ *
+ * @param {string} file destination path the temp file sits beside
+ * @param {string} text content
+ * @returns {string} path of the temp file
+ */
+export function writeTmpFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  // 0600, not the 0644 default: asks carry the audit trail and unredacted
+  // body previews, and answers carry the decision. (Umask can only remove
+  // bits from 0600, never add group/other access.)
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  return tmp;
+}
+
+/**
  * Atomic write: tmp file + rename, so readers never see a partial payload.
  *
  * @param {string} file destination path
@@ -137,13 +157,7 @@ const MAX_WAITING_PER_AGENT = 16;
  * @returns {void}
  */
 export function writeFileAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
-  // 0600, not the 0644 default: asks carry the audit trail and unredacted
-  // body previews, and answers carry the decision. (Umask can only remove
-  // bits from 0600, never add group/other access.)
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  fs.renameSync(writeTmpFile(file, text), file);
 }
 
 let consumeN = 0;
@@ -236,8 +250,8 @@ export function normalizeDecision(input, { approveAlias = false } = {}) {
  * @param {number} [opts.pollMs] answer poll interval in ms for the default file checkpoint (default 250, PRD Q9)
  * @param {OnEvent|null} [opts.onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon
  * @param {(entry: object) => void} opts.onApprove forward the parked request upstream
- * @param {(entry: object, reason: string) => void} opts.onDeny refuse the parked request
- * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, pending: () => HeldRequest[], close: () => void }} queue handle
+ * @param {(entry: object, reason: string, answered: boolean) => void} opts.onDeny refuse the parked request; `answered`: a person's answer or the hold timeout ended it (not a cancel, a close or a channel failure)
+ * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string, answered?: boolean) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, wait: (agent: string) => (() => void)|null, pending: () => HeldRequest[], close: () => void }} queue handle
  */
 export function createHolds({ log, timeoutMs = 120000,
   maxBody = DEFAULT_HOLD_MAX_BODY, runtime = null, onAsk = null, pollMs = DEFAULT_POLL_MS,
@@ -309,7 +323,9 @@ export function createHolds({ log, timeoutMs = 120000,
    * @type {Map<string, { holder: object|null, line: Array<object> }>}
    */
   const slots = new Map();
-  /** Internal reserve state by returned handle identity. @type {WeakMap<object, { agent: string, onReady: () => void, onExpire: (reason: string) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }>} */
+  /** Requests waiting behind another request's open model-key ask, by agent. @type {Map<string, number>} */
+  const waits = new Map();
+  /** Internal reserve state by returned handle identity. @type {WeakMap<object, { agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }>} */
   const handleState = new WeakMap();
 
   /**
@@ -337,7 +353,7 @@ export function createHolds({ log, timeoutMs = 120000,
         if (!s.holder && s.line.length === 0) slots.delete(agent);
       }
     }
-    st.onExpire(reason);
+    st.onExpire(reason, true);
   }
 
   /**
@@ -387,6 +403,8 @@ export function createHolds({ log, timeoutMs = 120000,
       truncated: entry.bodyBytes > ASK_BODY_LIMIT,
       ...(entry.floor ? { floor: entry.floor } : {}),
       ...(entry.effect ? { effect: entry.effect } : {}),
+      ...(entry.keyLast4 ? { keyLast4: entry.keyLast4 } : {}),
+      ...(entry.modelKey ? { modelKey: entry.modelKey } : {}),
       waitingSec: 0,
       // ISO-8601 UTC (not epoch ms): readable in `sbx pending` and logs.
       expiresAt: ms === null ? null : new Date(entry.t0 + ms).toISOString(),
@@ -412,7 +430,7 @@ export function createHolds({ log, timeoutMs = 120000,
     try { fs.unlinkSync(paths.heldFile(id)); } catch {}
   }
 
-  function settle(id, approved, reason) {
+  function settle(id, approved, reason, answered = false) {
     const h = queue.get(id);
     if (!h) return `unknown ${id}`;
     queue.delete(id);
@@ -426,7 +444,7 @@ export function createHolds({ log, timeoutMs = 120000,
     } else {
       dropBody(id);
       log({ ev: 'decide', id, agent: h.agent, decision, reason });
-      onDeny(h, reason);
+      onDeny(h, reason, answered);
     }
     onEvent?.({ type: 'decided', id, decision, reason: reason || undefined });
     return approved ? `approved ${id}` : `denied ${id}`;
@@ -460,15 +478,17 @@ export function createHolds({ log, timeoutMs = 120000,
     if (!useFiles) {
       /** @type {{ decision?: unknown, reason?: unknown } | null} */
       let raw = null;
+      let failed = false;
       try {
         raw = await onAsk(ask);
       } catch (e) {
+        failed = true;
         const msg = e instanceof Error ? e.message : String(e);
         raw = { decision: 'deny', reason: `onAsk failed: ${msg}` };
       }
       const norm = normalizeDecision(raw);
       if (norm && norm.decision === 'allow') settle(entry.id, true, '');
-      else settle(entry.id, false, norm?.reason ?? 'denied');
+      else settle(entry.id, false, norm?.reason ?? 'denied', !failed && norm !== null);
     }
   }
 
@@ -507,7 +527,7 @@ export function createHolds({ log, timeoutMs = 120000,
         log({ ev: 'stale-answer', id, note: 'unknown or already-settled id; ignored' });
         continue;
       }
-      settle(id, norm.decision === 'allow', norm.reason ?? '');
+      settle(id, norm.decision === 'allow', norm.reason ?? '', true);
     }
   }
 
@@ -525,7 +545,7 @@ export function createHolds({ log, timeoutMs = 120000,
      * parks nothing and returns `null`. Without `slot`, parks exactly as
      * before, without limit.
      *
-     * The entry also carries `floor` and `effect` for a floor request (ask file only).
+     * The entry also carries `floor` and `effect` for a floor request, and `keyLast4` / `modelKey` for a model call with another key (ask file only).
      * It carries the masked `preview` and the full `bodyBytes`, never
      * the body itself (the proxy spooled it to `heldFile(id)`). `finish` is
      * the proxy's resolver for the request's pending ask: the queue never
@@ -534,7 +554,7 @@ export function createHolds({ log, timeoutMs = 120000,
      * @param {object} entry queue entry
      * @returns {string|null} hold id, or null for a finished slot
      */
-    add({ agent, method, url, preview = '', bodyBytes = 0, effect, floor, sock, note, letter, finish, slot, arrivedAt }) {
+    add({ agent, method, url, preview = '', bodyBytes = 0, effect, floor, keyLast4, modelKey, sock, note, letter, finish, slot, arrivedAt }) {
       const hst = typeof slot === 'object' && slot !== null ? handleState.get(slot) : undefined;
       const s = slots.get(agent);
       if (slot && (!hst || hst.done || !s || s.holder !== slot)) return null;
@@ -542,10 +562,10 @@ export function createHolds({ log, timeoutMs = 120000,
       const ms = deadlineMs();
       const t0 = typeof arrivedAt === 'number' ? arrivedAt : Date.now();
       const entry = {
-        id, agent, method, url, preview, bodyBytes, effect, floor, sock, note, letter, finish, t0,
+        id, agent, method, url, preview, bodyBytes, effect, floor, keyLast4, modelKey, sock, note, letter, finish, t0,
         slot: null,
         timer: ms === null ? null
-          : setTimeout(() => settle(id, false, 'hold timeout'), Math.max(0, ms - (Date.now() - t0))),
+          : setTimeout(() => settle(id, false, 'hold timeout', true), Math.max(0, ms - (Date.now() - t0))),
       };
       // Unref: a parked `never` hold must not keep the process alive by itself.
       if (entry.timer?.unref) entry.timer.unref();
@@ -566,7 +586,7 @@ export function createHolds({ log, timeoutMs = 120000,
     /**
      * Ask for this agent's hold slot before reading a held request's body.
      * @param {string} agent
-     * @param {{ onReady: () => void, onExpire: (reason: string) => void }} cbs
+     * @param {{ onReady: () => void, onExpire: (reason: string, answered?: boolean) => void }} cbs
      * The handle's `id` is the id its hold will have (empty when `full`), so
      * the body file can be named before the hold parks.
      * @returns {{ state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }}
@@ -577,7 +597,7 @@ export function createHolds({ log, timeoutMs = 120000,
       // receives that same object as `slot`, so holder comparisons use it.
       // The one deadline timer lives here, armed below for 'now' and
       // 'queued' alike; expiry runs through `expireReservation` only.
-      /** @type {{ agent: string, onReady: () => void, onExpire: (reason: string) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }} */
+      /** @type {{ agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }} */
       const st = { agent, onReady, onExpire, timer: null, consumed: false, done: false, id: '' };
       const s0 = slots.get(agent);
       /** @type {'now'|'queued'|'full'} */
@@ -635,7 +655,7 @@ export function createHolds({ log, timeoutMs = 120000,
       removeAskFile(id);
       dropBody(id);
       log({ ev: 'hold-abandoned', id, agent: h.agent, method: h.method, url: h.url });
-      onDeny(h, 'client gone');
+      onDeny(h, 'client gone', false);
       onEvent?.({ type: 'decided', id, decision: 'deny', reason: 'client gone' });
     },
 
@@ -646,6 +666,29 @@ export function createHolds({ log, timeoutMs = 120000,
     },
 
     dropBody,
+
+    /**
+     * A place among the agent's waiters (requests waiting behind an open model-key ask), bounded
+     * by the same MAX_WAITING_PER_AGENT as the hold line. The one owner of that count.
+     *
+     * @param {string} agent agent name
+     * @returns {(() => void)|null} the release (idempotent), or null when the agent already has the maximum waiting
+     */
+    wait(agent) {
+      const n = waits.get(agent) ?? 0;
+      if (n >= MAX_WAITING_PER_AGENT) {
+        log({ ev: 'hold-queue-full', agent, waiting: true });
+        return null;
+      }
+      waits.set(agent, n + 1);
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        const left = (waits.get(agent) ?? 1) - 1;
+        if (left > 0) waits.set(agent, left); else waits.delete(agent);
+      };
+    },
 
     pending() { return [...queue.values()].map(pub); },
 

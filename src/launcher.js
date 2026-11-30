@@ -268,7 +268,7 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     // same real path, so it is subsumed here.
     const same = bases.findIndex(([realBase]) => realRt === realBase);
     if (same >= 0) {
-      const what = same === 0 ? 'HOME' : same === 1 ? 'the project dir' : roots[same] === nodeBind ? 'the Node install dir' : roots[same];
+      const what = roots[same] === home ? 'HOME' : roots[same] === proj ? 'the project dir' : roots[same] === nodeBind ? 'the Node install dir' : roots[same];
       throw new Error(`launch: runtime must not be ${what} itself (its sockets cannot be hidden there)`);
     }
     // Mask the sandbox-visible spelling join(root, relative(realRoot, realRt)):

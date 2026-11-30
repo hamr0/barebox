@@ -43,6 +43,8 @@ const MAX_AGENTS = 40;
 // Agents that browse many hosts must not grow the proxy without limit: one TLS context per host, at most this many.
 const MAX_MITM_CONTEXTS = 256;
 const EMPTY = Buffer.alloc(0);
+/** The request headers that carry a model API key (M12). */
+const KEY_HEADERS = ['x-api-key', 'authorization'];
 const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
   'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 
@@ -144,6 +146,8 @@ export function createProxy(opts) {
   const matcher = labels?.matcher ?? emptyMatcher;
   const tools = buildTools(labels?.tools, [...allowLocal]);
   const models = modelTools(labels?.tools, [...allowLocal]);
+  // The built-in endpoints only: a `localLlm` server is free without a key check (M12).
+  const builtinModels = modelTools(labels?.tools, []);
   const modelEndpoints = modelList([...allowLocal]);
   const floors = floorList(floor ?? {});
   if (!logFile) throw new Error('createProxy: logFile is required');
@@ -282,9 +286,10 @@ export function createProxy(opts) {
     } catch {}
   }
 
-  // Pre-HTTP raw sockets only (CONNECT line, oversized head, walled CONNECT, cert failure).
-  function denyRaw(sock, code, note) {
-    log({ ev: 'deny', agent: agentOf(sock), code, note });
+  // Raw sockets: pre-HTTP (CONNECT line, oversized head, walled CONNECT, cert failure) and the
+  // upgrade / inner CONNECT refusals below. `url` is the target, for the proxy log only.
+  function denyRaw(sock, code, note, url) {
+    log({ ev: 'deny', agent: agentOf(sock), code, note, ...(url ? { url } : {}) });
     if (sock.destroyed) return;
     try { sock.end(`HTTP/1.1 ${code} ${note}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${note}\n`); }
     catch {}
@@ -439,7 +444,7 @@ export function createProxy(opts) {
       // A parked request's pending ask ends here: handleRequest, awaiting
       // its gate, then forwards or refuses.
       onApprove: (h) => h.finish({ decision: 'allow' }),
-      onDeny: (h, reason) => h.finish({ decision: 'deny', reason }),
+      onDeny: (h, reason, answered) => h.finish({ decision: 'deny', reason, answered }),
     }) : null;
   } catch (e) {
     releaseClaim();
@@ -480,6 +485,53 @@ export function createProxy(opts) {
   }
 
   /**
+   * M12: SHA-256 of the model keys a human allowed in this run. `rememberKey` is the one writer; it
+   * lives with the proxy, so it is gone with it. A key's bytes are never kept, logged or asked.
+   *
+   * @type {Set<string>}
+   */
+  const allowedKeys = new Set();
+  /** @param {string} hash */
+  const rememberKey = (hash) => { allowedKeys.add(hash); };
+  /**
+   * M12: one open ask per unknown key. Parallel calls with that key wait on it instead of asking again.
+   *
+   * @type {Map<string, Promise<'allow'|'deny'|'none'>>}
+   */
+  const keyAsks = new Map();
+
+  /**
+   * The model key of a header: `x-api-key`, or `Authorization` without a leading `Bearer `.
+   * @param {Record<string, string | string[] | undefined>} headers @param {string} name @returns {string}
+   */
+  function keyIn(headers, name) {
+    const v = headers[name];
+    const raw = String((Array.isArray(v) ? v[0] : v) ?? '');
+    return (name === 'authorization' ? raw.replace(/^Bearer\s+/i, '') : raw).trim();
+  }
+
+  /**
+   * M12: is this built-in model call carrying a key that is not this run's? A key header is the
+   * run's when it holds a bound placeholder or its hash was allowed; every other key is "other".
+   * With no key header at all the call is "other" too, with nothing to remember.
+   *
+   * @param {Record<string, string | string[] | undefined>} headers the request headers
+   * @param {{ header: string, bound: boolean }[]} found the request's placeholders
+   * @returns {null | { hash: string | null, last4: string }} null: the run's key; else the key's hash and last 4 characters (null and '' for no key)
+   */
+  function otherKey(headers, found) {
+    const present = KEY_HEADERS.filter((h) => keyIn(headers, h));
+    if (!present.length) return { hash: null, last4: '' };
+    for (const h of present) {
+      if (found.some((f) => f.bound && f.header === h)) continue;
+      const key = keyIn(headers, h);
+      const hash = crypto.createHash('sha256').update(key).digest('hex');
+      if (!allowedKeys.has(hash)) return { hash, last4: key.length >= 8 ? key.slice(-4) : '' };
+    }
+    return null;
+  }
+
+  /**
    * Requests inside `gate.check()`, by `rid`: how the human channel finds
    * the request an ask is about. handleRequest sets and deletes each entry
    * (the one writer); the channel only reads it and sets the fields it owns
@@ -508,6 +560,10 @@ export function createProxy(opts) {
    * @property {string|null} heldId id of the held body file, once spooled
    * @property {((reason: string) => void)|null} endAsk end a not-yet-parked ask as a denial
    * @property {Buffer|null} decodedHead copy of the first 4 KB of a gzip/deflate body, decoded (the ask preview)
+   * @property {'none'|'other'|''} modelKey 'none' (no key header) or 'other' for a model call whose key is not this run's; '' otherwise
+   * @property {string} keyLast4 last 4 characters of a model key that is not this run's ('' when none): shown in the ask, never the key
+   * @property {string|null} askRule the rule the human channel was asked about (null: not asked)
+   * @property {boolean} answered a person's answer or the hold timeout ended the ask (set by the hold's `finish`); false for a cancel, a close or a failure
    * @property {import('./effect.js').Effect|null} effect the recipient/amount/currency fields found in the body of a floor request (ask file only, never the audit); null when there is none
    */
 
@@ -522,6 +578,7 @@ export function createProxy(opts) {
     const ctx = inflightCtx.get(String(event?.action?.rid));
     if (!ctx) return { decision: 'deny', reason: 'request gone' };
     ctx.asked = true;
+    ctx.askRule = event.rule ?? null;
     return holdRequest(ctx, event);
   }
 
@@ -546,18 +603,20 @@ export function createProxy(opts) {
       let dead = false;
       /** @type {import('node:fs').WriteStream|null} */
       let ws = null;
-      /** @param {{ decision: 'allow' | 'deny', reason?: string }} d */
+      /** @param {{ decision: 'allow' | 'deny', reason?: string, answered?: boolean }} d */
       const finish = (d) => {
         if (settled) return;
         settled = true;
         ctx.endAsk = null;
-        resolve(d);
+        const { answered, ...rest } = d; // the one place `answered` is set: present only when true
+        ctx.answered = answered === true;
+        resolve(ctx.answered ? d : rest);
       };
-      /** @param {string} reason @param {number} [status] */
-      const refuse = (reason, status) => {
+      /** @param {string} reason @param {number} [status] @param {boolean} [answered] the hold timeout ended it */
+      const refuse = (reason, status, answered) => {
         if (settled) return; // a late failure must not rewrite the settled deny's status
         if (status) ctx.status = status;
-        finish({ decision: 'deny', reason });
+        finish({ decision: 'deny', reason, answered });
       };
       const abort = () => {
         if (dead) return;
@@ -576,7 +635,7 @@ export function createProxy(opts) {
       if (!sock || sock.destroyed) { refuse('client gone'); return; }
       const slot = queue.reserve(agent, {
         onReady: () => stream(),
-        onExpire: (why) => { abort(); refuse(why); },
+        onExpire: (why, answered) => { abort(); refuse(why, undefined, answered); },
       });
       if (slot.state === 'full') { ctx.freeWork(); refuse('hold queue full', 429); return; }
       ctx.endAsk = (why) => fail(why);
@@ -618,6 +677,8 @@ export function createProxy(opts) {
             preview: bodyPreview(ctx.decodedHead ?? ctx.tee.head), bodyBytes: ctx.tee.bytes,
             effect: ctx.effect ?? undefined,
             ...(event.action?.floor ? { floor: { kind: String(event.action.floor), entry: String(event.action.floorEntry) } } : {}),
+            ...(ctx.keyLast4 ? { keyLast4: ctx.keyLast4 } : {}),
+            ...(ctx.modelKey ? { modelKey: ctx.modelKey } : {}),
             sock, note: event.rule ?? 'ask', letter: event.rwxLetter, finish,
             slot, arrivedAt: slot.arrivedAt }) !== null;
         };
@@ -748,7 +809,53 @@ export function createProxy(opts) {
     /** @type {() => void} */
     let free = () => {};
     const freeWork = () => { if (!freed) { freed = true; free(); } };
+    // M12: the open ask this request leads for its unknown model key, if any (see `keyAsks`).
+    /** @type {((r: 'allow'|'deny'|'none') => void) | null} */
+    let settleKey = null;
     try {
+      // A model call is never card-scanned (user decision, Nov 2); the floor keeps every other request.
+      let tool = toolFor(matcher, tools, method, urlStr, modelEndpoints);
+      // M12: a call to a built-in model endpoint is a model call only with this run's key; any
+      // other key (or none) makes it a plain `x` POST. Parallel calls with one unknown key wait
+      // for the one open ask instead of asking again.
+      let unknownKey = null;
+      if (builtinModels.has(tool)) {
+        for (;;) {
+          unknownKey = otherKey(creq.headers, found);
+          const open = unknownKey?.hash ? keyAsks.get(unknownKey.hash) : undefined;
+          if (!open) break;
+          // A waiter holds a place among the agent's waiters (the queue owns the count), and loses it
+          // when its client goes or the ask ends.
+          const release = holds ? holds.wait(agent) : () => {};
+          if (!release) {
+            discard(creq);
+            denyRes(cres, 429, 'denied: hold queue full');
+            return;
+          }
+          /** @type {() => void} */
+          let onGone = () => {};
+          const gone = new Promise((r) => { onGone = () => r('gone'); cres.once('close', onGone); });
+          const r = await Promise.race([open, gone]);
+          cres.off('close', onGone);
+          release();
+          if (r === 'gone') { discard(creq); return; }
+          if (r === 'deny') {
+            discard(creq);
+            denyRes(cres, 403, 'denied: model key');
+            return;
+          }
+        }
+        if (unknownKey) {
+          tool = `http.${method}`;
+          if (unknownKey.hash) {
+            const hash = unknownKey.hash;
+            /** @type {(r: 'allow'|'deny'|'none') => void} */
+            let resolveAsk = () => {};
+            keyAsks.set(hash, new Promise((r) => { resolveAsk = r; }));
+            settleKey = (r) => { settleKey = null; keyAsks.delete(hash); resolveAsk(r); };
+          }
+        }
+      }
       if (hasBody) {
         free = await takeWorkSlot(agent, cres);
       } else creq.resume();
@@ -763,9 +870,7 @@ export function createProxy(opts) {
       /** @type {RequestCtx} */
       const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee,
         hasBody, chunks: [], over: false, freeWork, asked: false, status: null, heldId: null,
-        endAsk: null, decodedHead: null, effect: null };
-      // A model call is never card-scanned (user decision, Nov 2); the floor keeps every other request.
-      const tool = toolFor(matcher, tools, method, urlStr, modelEndpoints);
+        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', modelKey: unknownKey ? (unknownKey.hash ? 'other' : 'none') : '', askRule: null, answered: false };
       let cardLike = false;
       if (hasBody) {
         if (await readWorkBody(ctx)) return;
@@ -780,10 +885,18 @@ export function createProxy(opts) {
       // The body never goes in the action: bareguard writes the action to its audit file.
       const action = { type: 'net', tool, url: urlStr, method, agent,
         cardLike, paymentPath: paymentPath(urlStr), rid,
+        ...(unknownKey ? { modelKey: 'other' } : {}),
         ...(floorHit ? { floor: floorHit.kind, floorEntry: floorHit.entry } : {}) };
       inflightCtx.set(rid, ctx);
       const g = await gateOf(agent);
       const d = await decideAction(g, action);
+      // M12: a human's answer about an unknown key (not a card or floor ask) is the key's answer.
+      if (settleKey) {
+        const keyAsk = ctx.asked && !String(ctx.askRule).startsWith('flags.');
+        if (keyAsk && d.outcome === 'allow' && unknownKey?.hash) rememberKey(unknownKey.hash);
+        // Only a person's answer or the hold timeout denies the waiters; a cancel, a close or a failure lets the next one ask.
+        settleKey(!keyAsk ? 'none' : d.outcome === 'allow' ? 'allow' : ctx.answered ? 'deny' : 'none');
+      }
       if (d.outcome === 'allow') {
         const common = { agent, method, url: urlStr, headers: withSecrets(ctx.headers), cres,
           ...(d.aid ? { rec: { gate: g, action, aid: d.aid } } : {}) };
@@ -810,6 +923,7 @@ export function createProxy(opts) {
         denyRes(cres, ctx.status ?? 403, why);
       }
     } finally {
+      settleKey?.('none');
       inflightCtx.delete(rid);
       freeWork();
     }
@@ -933,6 +1047,15 @@ export function createProxy(opts) {
   server.on('clientError', (err, sock) => {
     try { sock.destroy(); } catch {}
   });
+  // A protocol upgrade (WebSocket, h2c) and a CONNECT inside a tunnel are refused at once, in
+  // every mode and for every host: nothing is resolved, gated or dialed. Without these
+  // listeners node would forward the upgrade as a GET, or close the socket with no reason.
+  server.on('upgrade', (creq, sock) => {
+    const t = creq.url || '';
+    const host = creq.headers.host ?? '';
+    denyRaw(sock, 403, 'denied: upgrade', /^https?:\/\//i.test(t) ? t : `${sock[SECURE] === true ? 'https' : 'http'}://${host}${t}`);
+  });
+  server.on('connect', (creq, sock) => { denyRaw(sock, 403, 'denied: connect', creq.url || ''); });
 
   // Dispatch: one CONNECT line, or plain HTTP straight into the same server.
   function admit(sock, agent) {

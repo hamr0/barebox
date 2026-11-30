@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.14.0] - 2026-11-30
+
+### Security
+
+- A call to a built-in model endpoint (Anthropic, OpenAI) is free only with this run's key: a key header holding a bound secret placeholder, or a key a human allowed in this run. Any other key, or none, is a plain `POST` that asks in `ask` and `auto` (the question shows only the key's last 4 characters), passes in `trust` and keeps the card floor. An allow is remembered by SHA-256 in the proxy's memory for this run only; a deny is not remembered, and parallel calls with one unknown key share one ask (at most 16 waiting per agent, then 429; only a person's answer or the hold timeout denies them, a client that goes lets the next one ask). The question says `no key` or `not this run's` when there is no last 4 to show. A floor question says when the body was read but no recipient, amount or currency field was recognised. `localLlm` endpoints stay free. Key bytes are never logged or written to the audit.
+- A request with an `Upgrade` header (WebSocket, h2c) and a `CONNECT` inside a tunnel are refused at once with `403 denied: upgrade` / `403 denied: connect`, in every mode and for every host, and never resolved or dialed. Before, an upgrade was forwarded as a `GET` and an inner `CONNECT` closed the socket with no reason and no log line. WebSocket is not supported.
+
 ## [0.13.0] - 2026-11-30
 
 ### Docs

@@ -29,7 +29,7 @@ export const ANSI = { bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '
  */
 export const paint = (on, codes, text) => (on ? `${codes}${text}${ANSI.reset}` : text);
 
-/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect }} AskRecord */
+/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect, keyLast4?: string, modelKey?: 'none'|'other' }} AskRecord */
 
 /**
  * The `To:` / `Amount:` / `Currency:` lines of a floor request, or one `Effect:` line saying why none was read.
@@ -45,6 +45,7 @@ export function effectLines(effect, color) {
   if (effect.notRead !== null) return [`   ${paint(color, bold, 'Effect:')} not read (${safe(effect.notRead)})`];
   /** @type {[string, { path: string, value: string }[]][]} */
   const rows = [['To:', effect.recipient], ['Amount:', effect.amount], ['Currency:', effect.currency]];
+  if (rows.every(([, f]) => !f.length)) return [`   ${paint(color, bold, 'Effect:')} body read, no recipient, amount or currency field recognised`];
   return rows.filter(([, f]) => f.length).map(([label, f]) => {
     const shown = f.length > LIST_MAX
       ? `more than ${LIST_MAX} fields (not listed: too many to tell the real one)`
@@ -61,6 +62,17 @@ export function effectLines(effect, color) {
  */
 export function floorTail(ask) {
   return ask.floor ? ` floor=${safe(ask.floor.kind)} entry=${safe(ask.floor.entry)}` : '';
+}
+
+/**
+ * The ` key=…<last 4>` tail of a one-line ask (`sbx pending`, the non-terminal `ask` line); ` key=none` or ` key=other` when there is no last 4 to show; empty unless the ask is a model call with another key.
+ *
+ * @param {AskRecord} ask the parked request
+ * @returns {string} the tail, or ''
+ */
+export function keyTail(ask) {
+  if (ask.keyLast4) return ` key=…${safe(ask.keyLast4)}`;
+  return ask.modelKey ? ` key=${ask.modelKey}` : '';
 }
 
 /**
@@ -86,6 +98,9 @@ export function questionLines(ask, now = Date.now(), color = false) {
     ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to ${isEndpoint(ask.floor.entry) ? 'an endpoint' : 'a domain'} you listed (${safe(ask.floor.entry)})`
     : rule === 'flags.cardLike' ? 'it contains what looks like a card number'
     : rule === 'flags.paymentPath' ? 'the address looks like a payment'
+      : ask.keyLast4 ? `a model call with a key that is not this run's (…${safe(ask.keyLast4)})`
+      : ask.modelKey === 'none' ? 'a model call with no key'
+      : ask.modelKey ? "a model call with a key that is not this run's"
       : ask.letter === 'w' ? 'a change (reversible: the vendor says it can be undone)'
         : ask.letter === 'x' ? "a change barebox can't undo"
           : rule;

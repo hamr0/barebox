@@ -437,7 +437,7 @@ describe('negatives', () => {
 
   it('a TLS tunnel whose cert cannot be minted is closed and logged as a 502 deny', { timeout: 20000 }, async () => {
     await withOwnProxy(async (rt, port) => {
-      // A file where the dir was: the mint fails with ENOTDIR for any uid (a 0500 dir would not stop root).
+      // A file where the dir was: the mint fails with EEXIST (mkdirSync of a file path) for any uid (a 0500 dir would not stop root).
       rmSync(join(rt, 'certs'), { recursive: true });
       writeFileSync(join(rt, 'certs'), '');
       const out = await tunnelRaw(port, `127.0.0.1:${tlsUp.port}`, Buffer.from([0x16, 0x03, 0x01, 0x00, 0x00]));

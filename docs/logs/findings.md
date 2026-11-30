@@ -494,3 +494,26 @@ Alternating A/B, `npm run bench:agents`, worst case at 40 agents, load 5-9 (last
 - **The earlier "+8 MB on m11" is within noise:** about 7 MB on the means, and every version spans about 199-247 MB. One m11 run of six (247.0) went over the 245 MB gate.
 - **The swing is in the "after 3600 allows" reading,** which goes from about 120 to 150-169 MB on some runs of every version. That is RSS after a forced GC, not held state.
 - **Decided (user, Nov 29):** after this release the bench gates on the median of 3 runs and reports peak heap beside RSS (the measuring rule: per-process VmHWM and peak heap, not RSS alone). Until then, one failing run is rerun, not read as a regression.
+
+## 2026-11-30 Probe: inner CONNECT and WebSocket upgrades (main 48f5261, trust mode)
+
+Probe script: a node client inside `sbx run --name probe --hold 5` speaking raw HTTP to 127.0.0.1:3128; node 22.22.2. Four cases:
+
+| Case | Today | Audit |
+|---|---|---|
+| CONNECT inside a plain tunnel (`CONNECT httpbin.org:80`, then `CONNECT example.com:443`) | socket closed after 12 ms, no status line | no line |
+| CONNECT inside a TLS (MITM) tunnel to httpbin.org:443 | socket closed after 5 ms, no status line | no line |
+| WebSocket upgrade, plain proxy request to `http://echo.websocket.org/` | gated as `r` GET, allowed, dialed upstream with the `Upgrade` header stripped (hop-by-hop list), upstream answered `301` | gate allow + record |
+| WebSocket upgrade inside a TLS tunnel to echo.websocket.org | gated as `r` GET, allowed, then no reply for 20 s (client timeout) | gate allow |
+
+- **Inner CONNECT never reaches upstream already:** `src/proxy.js` has no `connect` listener on the inner `http.Server`, so node destroys the socket. The agent gets no reason, and nothing is audited.
+- **An upgrade is dialed upstream today:** the server has no `upgrade` listener either, so node hands it to the request handler, which gates it as a GET and forwards it. No channel opens (the header is stripped), but the agent gets a 301 or a hang instead of a reason.
+- **Fix shape:** an `upgrade` and a `connect` listener on the one server, each answering `403 denied: upgrade` / `403 denied: connect` at once, before `checkUpstream`, so nothing is dialed or resolved. Tests assert the exact status and a fast reply.
+
+## 2026-11-30 POC: Claude Code's model key (M12)
+
+Claude Code 2.1.332 on its subscription sign-in, inside `sbx run` (trust, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), on a scratch copy of 4f376f5 with one line logging a SHA-256 prefix of the key headers of each model call. Task: run `ls`, read `package.json`, answer.
+
+- Both model calls (`POST api.anthropic.com/v1/messages`) carried `Authorization: Bearer sk-ant-...` with the same hash; no `x-api-key`. Other traffic: 2 GETs to registry.npmjs.org.
+- The test could fail (two distinct keys, or a key in another header); it did not. So "ask once per new key" costs a Claude Code user one ask per run.
+- Not covered: an OAuth token refresh mid-run would bring a new token, so a second ask. Rare (long runs only); accepted under "a new key asks".

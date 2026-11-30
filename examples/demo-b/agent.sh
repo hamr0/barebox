@@ -9,7 +9,7 @@ want() { [[ " $STEPS " == *" $1 "* ]]; }
 req() { # req <n> <name> <curl args...>
   local n=$1 name=$2 code rc
   shift 2
-  code=$(curl -m 20 -s -o /dev/null -w '%{http_code}' "$@")
+  code=$(curl -m 120 -s -o /dev/null -w '%{http_code}' "$@")
   rc=$?
   if ((rc == 0)); then echo "STEP $n $name $code"; else echo "STEP $n $name curl$rc"; fi
 }

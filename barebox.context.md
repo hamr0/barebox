@@ -71,7 +71,11 @@ after the run), and every other command takes `--name docs-bot` instead of
 
 A second terminal can answer at the same time through the file checkpoint
 (`<runtime>/asks` + `<runtime>/answers`); the first answer wins and the
-prompt prints `✓ answered elsewhere (allowed)` or `✗ answered elsewhere (<reason>)` when the proxy decides. A write that fails prints `✗ not sent (<code>), try again:` with the same question, and the next line typed retries; the hold also stays open for another terminal or its deadline:
+prompt prints `✓ answered elsewhere (allowed)` or
+`✗ answered elsewhere (<reason>)` when the proxy decides. A write that fails
+prints `✗ not sent (<code>), try again:` with the same question, and the next
+line typed retries; the hold also stays open for another terminal or its
+deadline:
 
 ```bash
 npx sbx pending --name docs-bot
@@ -163,7 +167,10 @@ and `sbx approve|deny` work as above, and the ask carries the gate's `rule`
 (`rwx.ask`, `flags.cardLike`, `flags.paymentPath`) and `letter`. A request
 with a body of 64 KB or less is read in the agent's working slot before the
 gate decides. Denials read `403 denied: <rule>[: reason]` (a human or timeout
-denial reads `denied: <reason>`).
+denial reads `denied: <reason>`). Two refusals never reach the gate, in every mode and for every host, model hosts
+included: a request with an `Upgrade` header (WebSocket, h2c) is answered `403 denied: upgrade`, and a `CONNECT` inside
+a tunnel `403 denied: connect`. Nothing is resolved, gated or dialed; each leaves one `deny` line in the proxy's own
+log with the agent and target (no headers).
 
 `createProxy` takes `gateFor(agent, { humanChannel, tools })`, called once per agent,
 returning a bareguard `Gate` or any object with `async check(action)` that
@@ -179,6 +186,9 @@ still inside a `check()`.
 `localLlm` (config key; `allowLocal` on `run()` and `createProxy()`) is an
 array of `"host:port"` strings. Only those exact pairs pass the wall's
 private/loopback check, never link-local (cloud metadata).
+An entry names no scheme and drops a default port, so `localhost:80` also
+matches an https server on `localhost` (port 443), and `127.0.0.1:443` over
+plain http is not matched (it asks as a plain POST); use a non-default port.
 
 ## Keys the agent never holds
 
@@ -310,6 +320,14 @@ those hosts is a normal `POST`. A host written with a trailing dot
 (`api.anthropic.com.`) is the same host for labels and model endpoints. Model calls skip the card floor (the
 `paymentPath` mark still applies): a model call carries the whole conversation,
 and a card number in it must not kill the agent.
+
+A call to a built-in model endpoint (Anthropic, OpenAI) is a model call only with this run's key:
+a key header (`x-api-key`, or `Authorization` without `Bearer `) that holds a bound secret placeholder, or a key
+a human already allowed in this run. Any other key, or none, makes it a plain `http.POST` (`x`): it asks in `ask`
+and `auto`, passes in `trust`, and the card floor applies. The ask shows only the key's last 4 characters; an allow
+remembers the key's SHA-256 in the proxy's memory for this run (nothing is stored, a deny is not remembered, and
+parallel calls with one unknown key share one ask: they wait behind it, at most 16 waiting per agent, past that 429 `hold queue full`; only a person's answer or the hold timeout denies them, a client that goes or a full hold line lets the next one ask). With no key the question says `a model call with no key`; with a key under 8 characters it shows no last 4. The audit action carries `modelKey: "other"`, never key bytes.
+`localLlm` endpoints are always model calls, with no key check.
 
 Label folders are hidden inside the sandbox like the config file, so the agent
 cannot rewrite a letter. `run()` and `createProxy()` take `labels:
