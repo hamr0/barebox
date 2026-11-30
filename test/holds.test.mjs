@@ -699,3 +699,58 @@ describe('one held request per agent', () => {
     }
   });
 });
+
+describe('answered vs timedOut (M14)', () => {
+  const entry = (agent) => ({
+    agent, method: 'GET', url: 'http://x/', headers: {}, preview: '', bodyBytes: 0, sock: {}, cres: {}, note: 'r',
+  });
+  const mk = (extra) => {
+    const denied = [];
+    const q = createHolds({ log: () => {}, onApprove: () => {}, onDeny: (h, reason, answered, timedOut) => denied.push({ reason, answered, timedOut }), ...extra });
+    return { q, denied };
+  };
+
+  it('a parked hold that times out settles answered and timedOut', async () => {
+    const { q, denied } = mk({ onAsk: () => new Promise(() => {}), timeoutMs: 40 });
+    try {
+      q.add(entry('a'));
+      await waitFor(() => denied.length === 1, 'timeout deny');
+      assert.deepEqual(denied[0], { reason: 'hold timeout', answered: true, timedOut: true });
+    } finally { q.close(); }
+  });
+
+  it('a reservation that times out in line reports onExpire(reason, answered, timedOut)', async () => {
+    const { q } = mk({ onAsk: () => new Promise(() => {}), timeoutMs: 40 });
+    try {
+      const r1 = q.reserve('a', { onReady: () => {}, onExpire: () => {} });
+      assert.equal(r1.state, 'now');
+      const got = [];
+      q.reserve('a', { onReady: () => {}, onExpire: (...a) => got.push(a) });
+      await waitFor(() => got.length === 1, 'queued expiry');
+      assert.deepEqual(got[0], ['hold timeout', true, true]);
+    } finally { q.close(); }
+  });
+
+  it('a person\'s deny through onAsk is answered, not timedOut', async () => {
+    const { q, denied } = mk({ onAsk: async () => ({ decision: 'deny', reason: 'no' }), timeoutMs: 5000 });
+    try {
+      q.add(entry('a'));
+      await waitFor(() => denied.length === 1, 'deny');
+      assert.deepEqual(denied[0], { reason: 'no', answered: true, timedOut: false });
+    } finally { q.close(); }
+  });
+
+  it('a person\'s deny in an answer file is answered, not timedOut', async () => {
+    const rt = mkdtempSync(join(tmpdir(), 'bb-hat-'));
+    const { q, denied } = mk({ runtime: rt, pollMs: 10, timeoutMs: 5000 });
+    try {
+      const id = q.add(entry('a'));
+      await waitFor(() => readdirSync(join(rt, 'asks')).length === 1, 'ask file');
+      mkdirSync(join(rt, 'answers'), { recursive: true });
+      writeFileSync(join(rt, 'answers', `.${id}.tmp`), JSON.stringify({ decision: 'deny', reason: 'no' }));
+      renameSync(join(rt, 'answers', `.${id}.tmp`), join(rt, 'answers', `${id}.json`));
+      await waitFor(() => denied.length === 1, 'deny');
+      assert.deepEqual(denied[0], { reason: 'no', answered: true, timedOut: false });
+    } finally { q.close(); rmSync(rt, { recursive: true, force: true }); }
+  });
+});

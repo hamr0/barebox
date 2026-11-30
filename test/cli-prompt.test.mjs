@@ -64,7 +64,9 @@ describe(`sbx run asks in the same terminal (needs bwrap+unix+socat+curl+python3
       proj = join(root, 'proj');
       mkdirSync(proj, { recursive: true });
       mkdirSync(join(root, 'home'), { recursive: true });
-      mkdirSync(join(root, 'xdg'), { recursive: true });
+      mkdirSync(join(root, 'xdg', 'barebox'), { recursive: true });
+      // M14: a host on neither list asks; these tests are about the prompt, so the fixture upstream is allowed.
+      writeFileSync(join(root, 'xdg', 'barebox', 'config.json'), BASE_CFG);
       mkdirSync(join(root, 'tmp'), { recursive: true });
       writeFileSync(join(proj, 'a.txt'), 'x\n');
       up = await startHttp();
@@ -74,6 +76,7 @@ describe(`sbx run asks in the same terminal (needs bwrap+unix+socat+curl+python3
       if (root) rmSync(root, { recursive: true, force: true });
     });
 
+    const BASE_CFG = '{"hosts":{"allow":["127.0.0.1"]}}\n';
     const viaPty = (typed, marker, name, flags = [], extraEnv = { NO_COLOR: '1' }) => new Promise((resolve, reject) => {
       const curl = `curl -s -w '\\nHTTP:%{http_code}\\n' --max-time 20 --data m=${marker} http://127.0.0.1:${up.port}/hold`;
       const child = spawn('python3', ['-I', '-c', DRIVER, typed, process.execPath, CLI, 'run', ...flags, '--name', name, '--', 'bash', '-c', curl], {
@@ -153,7 +156,7 @@ describe(`sbx run asks in the same terminal (needs bwrap+unix+socat+curl+python3
     const expiryOf = async (name, flags, xdgJson) => {
       const xdg = join(root, 'xdg');
       const cfg = join(xdg, 'barebox', 'config.json');
-      if (xdgJson) { mkdirSync(join(xdg, 'barebox'), { recursive: true }); writeFileSync(cfg, xdgJson); }
+      if (xdgJson) writeFileSync(cfg, JSON.stringify({ ...JSON.parse(BASE_CFG), ...JSON.parse(xdgJson) }));
       try {
         const ask = join(root, 'tmp', `sbx-${process.getuid()}`, name, 'asks', 'h1.json');
         const env = { PATH: process.env.PATH, HOME: join(root, 'home'), XDG_CONFIG_HOME: xdg, TMPDIR: join(root, 'tmp') };
@@ -168,7 +171,7 @@ describe(`sbx run asks in the same terminal (needs bwrap+unix+socat+curl+python3
         await run;
         return rec.expiresAt;
       } finally {
-        rmSync(cfg, { force: true });
+        writeFileSync(cfg, BASE_CFG);
       }
     };
 

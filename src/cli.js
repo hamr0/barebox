@@ -38,7 +38,7 @@ import { resolveConfig } from './config.js';
 import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
 import { run as sandboxRun } from './run.js';
-import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail } from './prompt.js';
+import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail, askUrl } from './prompt.js';
 import { DEFAULT_POLL_MS, writeTmpFile } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
 import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
@@ -218,7 +218,7 @@ async function run(args) {
     usage();
   }
   if (values.mode !== undefined && !MODES.includes(values.mode)) usage();
-  /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
+  /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
   let cfg;
   try {
     cfg = resolveConfig({ mode: values.mode, hold: values.hold });
@@ -271,7 +271,7 @@ async function run(args) {
     if (prompt?.ask(h)) { prompted.add(h.id); return; }
     const c = clean(h, ['id', 'agent', 'method', 'url', 'rule', 'bodyPreview']);
     if (json) out(JSON.stringify({ ev: 'ask', ...c }));
-    else out(`ask ${c.id} ${c.agent} ${c.method} ${c.url} rule=${c.rule}${floorTail(h)}${keyTail(h)}`);
+    else out(`ask ${c.id} ${c.agent} ${c.method} ${askUrl(h)} rule=${c.rule}${floorTail(h)}${keyTail(h)}`);
   };
   const emitDecided = (e) => {
     if (!json && prompted.delete(e.id)) return;
@@ -286,7 +286,12 @@ async function run(args) {
   } else err(name !== undefined
     ? `sandbox ${name} (answer from another terminal: sbx approve --name ${name} <id>)`
     : `runtime ${runtime} (answer with: SBX_RUNTIME=${shellQuote(runtime)} sbx approve <id>)`);
-  /** @type {{ exit: number, diff: { path: string }[] } | null} */
+  // M14: hosts on neither list ask when a person is here, else are refused; `trust` lets them through.
+  const hostsUnknown = cfg.hosts?.unknown ?? (interactive ? 'ask' : 'deny');
+  err(`hosts: ${cfg.hosts?.allow?.length ?? 0} allowed, ${cfg.hosts?.deny?.length ?? 0} denied in config; other hosts ${
+    mode === 'trust' ? 'pass (trust)' : hostsUnknown === 'ask' ? 'ask on first contact'
+      : cfg.hosts?.unknown ? 'are refused' : 'are refused (no terminal)'}`);
+  /** @type {{ exit: number, diff: { path: string }[], hosts: { allowed: string[], refused: string[] } } | null} */
   let result = null;
   try {
     // SBX_OVERLAY_IGNORE extends the M4 ignore list (Q3) as comma names.
@@ -295,7 +300,7 @@ async function run(args) {
     result = await sandboxRun({
       runtime, proj: process.cwd(), command, mode, timeoutMs,
       ...(name !== undefined ? { agent: name } : {}),
-      allowLocal: cfg.localLlm, floor: cfg.floor, labels, secrets: cfg.secrets, env: cfg.env,
+      allowLocal: cfg.localLlm, floor: cfg.floor, hosts: { ...cfg.hosts, unknown: hostsUnknown }, labels, secrets: cfg.secrets, env: cfg.env,
       ...(cfg.heldBodyMaxMB ? { heldBodyMaxBytes: cfg.heldBodyMaxMB * 1048576 } : {}),
       unsafeTestOnly: { allowLoopback: process.env.SBX_UNSAFE_TEST_ALLOW_LOOPBACK === '1' },
       overlay,
@@ -317,6 +322,13 @@ async function run(args) {
   prompt?.close();
   if (json) out(JSON.stringify({ ev: 'done', exit: result.exit }));
   else out(`done exit ${result.exit}`);
+  const { allowed, refused } = result.hosts;
+  if (json) {
+    if (allowed.length || refused.length) out(JSON.stringify({ ev: 'hosts', allowed, refused }));
+  } else {
+    if (allowed.length) out(`hosts allowed this run (add to hosts.allow): ${JSON.stringify(allowed)}`);
+    if (refused.length) out(`hosts refused (not in hosts.allow): ${JSON.stringify(refused)}`);
+  }
   if (overlay) {
     const n = result.diff.length;
     err(n
@@ -426,7 +438,7 @@ async function pending(rest) {
       // Agent-controlled bytes (URL, rule, body preview): sanitized before
       // they reach the approver's terminal (see `safe`).
       const body = safe(h.bodyPreview).replace(/\s+/g, ' ').slice(0, 200);
-      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${safe(h.url)} (${waiting}s) rule=${safe(h.rule)}${floorTail(h)}${keyTail(h)} body=${body}`);
+      out(`${safe(h.id)} ${safe(h.agent)} ${safe(h.method)} ${askUrl(h)} (${waiting}s) rule=${safe(h.rule)}${floorTail(h)}${keyTail(h)} body=${body}`);
       for (const line of effectLines(h.effect, false)) out(line);
     }
     process.exit(0);

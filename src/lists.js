@@ -16,7 +16,7 @@ const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
  * @param {string} host a hostname
  * @returns {string} the host without one trailing dot
  */
-const stripDot = (host) => (host.endsWith('.') ? host.slice(0, -1) : host);
+export const stripDot = (host) => (host.endsWith('.') ? host.slice(0, -1) : host);
 
 /**
  * The one place a request URL is normalised: one trailing dot is stripped from the

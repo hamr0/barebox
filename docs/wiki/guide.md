@@ -113,6 +113,7 @@ There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/
 |---|---|---|
 | `mode` | `"auto"` | `ask`, `auto` or `trust` (see "Letters and modes") |
 | `floor` | none | your payment (`pay`) and send (`send`) domains; any write to them asks in every mode |
+| `hosts` | none | `allow` and `deny` lists of hosts (`registry.npmjs.org` or `*.github.com`); a host on neither list asks on first contact (`unknown`: `"ask"` or `"deny"`) |
 | `secrets` | none | keys the agent never holds |
 | `env` | none | `pass`: host variables let in by name; `set`: variables set inside |
 | `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
@@ -150,6 +151,35 @@ A full example:
   - `"METHOD host/path"`: one endpoint on a shared host, so other writes there keep their letter. `{name}` stands for one path segment.
 - Reads (`GET`, `HEAD`) to a listed domain keep their letter and mode.
 - An endpoint entry matches the path however it is spelled: upper or lower case, `%XX` for a plain letter, digit or `-._~`, and `;params` on a segment all match. `%2F` does not. A suffix such as `.json` is a different path, so list the one you use.
+
+### hosts
+
+- `deny`: a listed host is refused in every mode, before any DNS lookup, so its name never leaves.
+- `allow`: a listed host never gets the first-contact question. It does not make a write free: a `POST` to an allowed host keeps its letter and mode, and the floor can never be allowed away.
+- An entry is a host or `*.domain` (subdomains only, never the bare domain), in lower case.
+- `unknown`: what happens to a host on neither list. `"ask"` (the default with a terminal) asks on first contact; `"deny"` (the default with no terminal: CI, `--json`, piped) refuses it at once with `403 denied: host not in hosts.allow`. `trust` lets such hosts through; `deny` still wins there.
+- Model endpoints, each secret's hosts and your `localLlm` hosts never ask.
+
+### First contact
+
+In `ask` and `auto`, the first request to a host on neither list asks: allow for this run, or deny. The question shows the host, the method and the first 200 characters of the path and query (with the full length), so data riding in the URL is visible. An allow covers that exact host name, on any port, for every agent in the run, and nothing is stored: a new run starts clean. A deny you type is kept for the run; a deny from the hold timeout is not. A write to a new host asks twice, the host first and then the usual question.
+
+At the end of the run `sbx` prints the hosts you allowed as one line to paste into `hosts.allow`, so you stay the only writer of the config file:
+
+```
+hosts allowed this run (add to hosts.allow): ["registry.npmjs.org","github.com"]
+```
+
+A starting point for common dev hosts (not a default: barebox ships no allow list):
+
+```json
+"hosts": {
+  "allow": ["registry.npmjs.org", "github.com", "*.github.com", "*.githubusercontent.com",
+            "pypi.org", "files.pythonhosted.org"]
+}
+```
+
+This closes data sent to hosts you never chose, in `ask` and `auto`. It does not cover data sent to a host you allowed, or any host in `trust`.
 
 ### secrets
 

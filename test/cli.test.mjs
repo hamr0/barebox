@@ -456,6 +456,9 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
     mkdirSync(projB, { recursive: true });
     mkdirSync(rt, { recursive: true });
     writeFileSync(join(proj, 'agent.txt'), 'cli run project\n');
+    // M14: a host on neither list asks; these tests are not about hosts, so the fixture upstream is allowed.
+    mkdirSync(join(home, '.config', 'barebox'), { recursive: true });
+    writeFileSync(join(home, '.config', 'barebox', 'config.json'), '{"hosts":{"allow":["127.0.0.1"]}}\n');
     writeFileSync(join(projB, 'agent.txt'), 'cli run second project\n');
     plainUp = await startHttp();
   });
@@ -501,7 +504,7 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
   function spawnRun(extraArgs, command, cwd = proj) {
     const child = spawn('node', [CLI, 'run', ...extraArgs, '--', ...command], {
       cwd,
-      env: { ...process.env, HOME: home, SBX_RUNTIME: rt, SBX_UNSAFE_TEST_ALLOW_LOOPBACK: '1' },
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), SBX_RUNTIME: rt, SBX_UNSAFE_TEST_ALLOW_LOOPBACK: '1' },
     });
     let out = '', err = '';
     child.stdout.on('data', (c) => { out += c; });
@@ -679,7 +682,7 @@ describe('sbx run process flags (needs bwrap + socket)', () => {
       const root = mkdtempSync(join(tmpdir(), 'bb-c-cap-'));
       const home = join(root, 'h'); const proj = join(root, 'p'); const xdg = join(root, 'xdg');
       mkdirSync(home); mkdirSync(proj); mkdirSync(join(xdg, 'barebox'), { recursive: true });
-      writeFileSync(join(xdg, 'barebox', 'config.json'), '{"heldBodyMaxMB":1}\n');
+      writeFileSync(join(xdg, 'barebox', 'config.json'), '{"heldBodyMaxMB":1,"hosts":{"allow":["127.0.0.1"]}}\n');
       const up = await startHttp();
       let out = '', err = '';
       try {

@@ -8,6 +8,7 @@
 // question open is dropped (so a `y` typed during h1 never approves h2), and
 // once a hold is decided elsewhere nothing is written for it.
 import { safe } from './runtime.js';
+import { maskCards } from './cardscan.js';
 import { isEndpoint } from './lists.js';
 import { LIST_MAX } from './effect.js';
 
@@ -54,6 +55,25 @@ export function effectLines(effect, color) {
   });
 }
 
+/** The most characters of a new host's URL path and query a question shows. */
+const URL_CHARS = 200;
+
+/**
+ * The URL of an ask, sanitized. For a first-contact host ask (`flags.newHost`) the path and query
+ * have card numbers masked, then are cut to 200 characters and the full length is added, so a long query is visible but bounded.
+ *
+ * @param {AskRecord} ask the parked request
+ * @returns {string} the URL text, safe for a terminal
+ */
+export function askUrl(ask) {
+  if (safe(ask.rule) !== 'flags.newHost') return safe(ask.url);
+  const url = String(ask.url ?? '');
+  const head = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(url)?.[0] ?? '';
+  // Mask card numbers before the cut, so a number the cut would split is still masked.
+  const rest = maskCards(url.slice(head.length));
+  return safe(rest.length > URL_CHARS ? `${head}${rest.slice(0, URL_CHARS)}… (${url.length} chars)` : `${head}${rest}`);
+}
+
 /**
  * The ` floor=<kind> entry=<entry>` tail of a one-line ask (`sbx pending`, the non-terminal `ask` line); empty without a floor hit.
  *
@@ -96,6 +116,7 @@ export function questionLines(ask, now = Date.now(), color = false) {
   const rule = safe(ask.rule);
   const why = rule === 'flags.floor' && ask.floor
     ? `${ask.floor.kind === 'send' ? 'a send' : 'a payment'} to ${isEndpoint(ask.floor.entry) ? 'an endpoint' : 'a domain'} you listed (${safe(ask.floor.entry)})`
+    : rule === 'flags.newHost' ? 'a host new in this run (allow means for this run only)'
     : rule === 'flags.cardLike' ? 'it contains what looks like a card number'
     : rule === 'flags.paymentPath' ? 'the address looks like a payment'
       : ask.keyLast4 ? `a model call with a key that is not this run's (…${safe(ask.keyLast4)})`
@@ -112,7 +133,7 @@ export function questionLines(ask, now = Date.now(), color = false) {
   const lines = [
     head,
     `   ${paint(color, bold, 'Why:')}  ${why}`,
-    `   ${paint(color, bold, 'URL:')}  ${paint(color, cyan, `${method} ${safe(ask.url)}`)}`,
+    `   ${paint(color, bold, 'URL:')}  ${paint(color, cyan, `${method} ${askUrl(ask)}`)}`,
   ];
   lines.push(...effectLines(ask.effect, color));
   const body = safe(ask.bodyPreview).slice(0, BODY_CHARS);

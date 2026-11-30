@@ -34,6 +34,8 @@ const TOOLS = {
   'http.PUT': 'x',
   'http.PATCH': 'x',
   'http.DELETE': 'x',
+  // M14: the first-contact host ask is a flag ask (`newHost`), never a letter ask.
+  'net.host': 'r',
 };
 
 /** Built-in model-call endpoints (`POST`, `r`), as endpoint-list entries. */
@@ -44,6 +46,8 @@ const MODEL_PATHS = [
   'POST api.openai.com/v1/responses',
   'POST api.openai.com/v1/embeddings',
 ];
+/** Hosts of the built-in model endpoints: never a first-contact host ask (M14). */
+export const MODEL_HOSTS = new Set(MODEL_PATHS.map((e) => e.slice(e.indexOf(' ') + 1).split('/')[0]));
 /** The endpoints of one local model server (`host:port`), as list entries. */
 const LOCAL_LLM_PATHS = ['/api/chat', '/api/generate', '/api/embed',
   '/v1/chat/completions', '/v1/completions'];
@@ -140,7 +144,7 @@ export function toolFor(matcher, tools, method, url, models) {
 }
 
 /** @type {Record<string, Record<string, 'ask' | 'deny'>>} */
-const FLAGS = { cardLike: { true: 'ask' }, paymentPath: { true: 'ask' }, floor: { pay: 'ask', send: 'ask' } };
+const FLAGS = { cardLike: { true: 'ask' }, newHost: { true: 'ask' }, paymentPath: { true: 'ask' }, floor: { pay: 'ask', send: 'ask' } };
 
 /** Payment-destination path fragments: the URL-visible half of the floor (PRD section 2). */
 const PAYMENT_PATHS = ['/checkout', '/payment', '/orders', '/purchase'];
