@@ -115,7 +115,7 @@ There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/
 | `env` | none | `pass`: host variables let in by name; `set`: variables set inside |
 | `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
 | `heldBodyMaxMB` | 50 | the biggest body a held request may carry; a bigger one is denied |
-| `localLlm` | none | `"host:port"` of a local model server, let past the private-address check |
+| `localLlm` | none | `"host:port"` of a local model server, let past the private-address check; use a non-default port (an entry names no scheme, so `:80` and `:443` blur) |
 | `labels` | none | folders written by the rwxmap CLI; they give an API's calls their `r`/`w`/`x` letters |
 | `tenants` | none | `{ "<vendor>": ["https://you.example.com"] }`: your tenant URL for a label's placeholder host |
 

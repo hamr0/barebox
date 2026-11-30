@@ -39,7 +39,7 @@ import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
 import { run as sandboxRun } from './run.js';
 import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail } from './prompt.js';
-import { DEFAULT_POLL_MS } from './holds.js';
+import { DEFAULT_POLL_MS, writeTmpFile } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
 import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
 
@@ -474,9 +474,7 @@ async function answerTarget(rest) {
  */
 function writeAnswer(paths, id, decision, reason) {
   const final = paths.answerFile(id);
-  fs.mkdirSync(path.dirname(final), { recursive: true });
-  const tmp = `${final}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
-  fs.writeFileSync(tmp, JSON.stringify(decision === 'allow' ? { decision } : { decision, reason }), { mode: 0o600 });
+  const tmp = writeTmpFile(final, JSON.stringify(decision === 'allow' ? { decision } : { decision, reason }));
   try {
     fs.linkSync(tmp, final);
     return true;

@@ -131,6 +131,24 @@ const MAX_WAITING_PER_AGENT = 16;
  */
 
 /**
+ * Write `text` to a fresh 0600 temp file next to `file` (parent made on demand).
+ * The caller renames or links it into place.
+ *
+ * @param {string} file destination path the temp file sits beside
+ * @param {string} text content
+ * @returns {string} path of the temp file
+ */
+export function writeTmpFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  // 0600, not the 0644 default: asks carry the audit trail and unredacted
+  // body previews, and answers carry the decision. (Umask can only remove
+  // bits from 0600, never add group/other access.)
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  return tmp;
+}
+
+/**
  * Atomic write: tmp file + rename, so readers never see a partial payload.
  *
  * @param {string} file destination path
@@ -138,13 +156,7 @@ const MAX_WAITING_PER_AGENT = 16;
  * @returns {void}
  */
 export function writeFileAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
-  // 0600, not the 0644 default: asks carry the audit trail and unredacted
-  // body previews, and answers carry the decision. (Umask can only remove
-  // bits from 0600, never add group/other access.)
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  fs.renameSync(writeTmpFile(file, text), file);
 }
 
 let consumeN = 0;

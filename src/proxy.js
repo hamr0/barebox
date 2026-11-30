@@ -813,11 +813,11 @@ export function createProxy(opts) {
       // M12: a call to a built-in model endpoint is a model call only with this run's key; any
       // other key (or none) makes it a plain `x` POST. Parallel calls with one unknown key wait
       // for the one open ask instead of asking again.
-      let other = null;
+      let unknownKey = null;
       if (builtinModels.has(tool)) {
         for (;;) {
-          other = otherKey(creq.headers, found);
-          const open = other?.hash ? keyAsks.get(other.hash) : undefined;
+          unknownKey = otherKey(creq.headers, found);
+          const open = unknownKey?.hash ? keyAsks.get(unknownKey.hash) : undefined;
           if (!open) break;
           if (await open === 'deny') {
             discard(creq);
@@ -825,10 +825,10 @@ export function createProxy(opts) {
             return;
           }
         }
-        if (other) {
+        if (unknownKey) {
           tool = `http.${method}`;
-          if (other.hash) {
-            const hash = other.hash;
+          if (unknownKey.hash) {
+            const hash = unknownKey.hash;
             /** @type {(r: 'allow'|'deny'|'none') => void} */
             let resolveAsk = () => {};
             keyAsks.set(hash, new Promise((r) => { resolveAsk = r; }));
@@ -850,7 +850,7 @@ export function createProxy(opts) {
       /** @type {RequestCtx} */
       const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee,
         hasBody, chunks: [], over: false, freeWork, asked: false, status: null, heldId: null,
-        endAsk: null, decodedHead: null, effect: null, keyLast4: other?.last4 ?? '', askRule: null };
+        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', askRule: null };
       let cardLike = false;
       if (hasBody) {
         if (await readWorkBody(ctx)) return;
@@ -865,7 +865,7 @@ export function createProxy(opts) {
       // The body never goes in the action: bareguard writes the action to its audit file.
       const action = { type: 'net', tool, url: urlStr, method, agent,
         cardLike, paymentPath: paymentPath(urlStr), rid,
-        ...(other ? { modelKey: 'other' } : {}),
+        ...(unknownKey ? { modelKey: 'other' } : {}),
         ...(floorHit ? { floor: floorHit.kind, floorEntry: floorHit.entry } : {}) };
       inflightCtx.set(rid, ctx);
       const g = await gateOf(agent);
@@ -873,7 +873,7 @@ export function createProxy(opts) {
       // M12: a human's answer about an unknown key (not a card or floor ask) is the key's answer.
       if (settleKey) {
         const keyAsk = ctx.asked && !String(ctx.askRule).startsWith('flags.');
-        if (keyAsk && d.outcome === 'allow' && other?.hash) rememberKey(other.hash);
+        if (keyAsk && d.outcome === 'allow' && unknownKey?.hash) rememberKey(unknownKey.hash);
         settleKey(!keyAsk ? 'none' : d.outcome === 'allow' ? 'allow' : 'deny');
       }
       if (d.outcome === 'allow') {

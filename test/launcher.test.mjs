@@ -1168,11 +1168,11 @@ describe('the Node install bind never exposes the runtime or shadows the project
     mkdirSync(proj);
     writeFileSync(join(rt, 'asks', 'h1.json'), '{"ask":"secret-ask"}\n');
     const srv = net.createServer((s) => s.resume());
+    // the agent socket is the sandbox's own door; it must exist for the bridge
     await new Promise((res, rej) => { srv.on('error', rej); srv.listen(join(rt, 'socks', 'a.sock'), res); });
     try {
       const script = 'echo "asks=[$(ls -A "$0/asks")] socks=[$(ls -A "$0/socks")]"; cat "$0/asks/h1.json" 2>&1; echo "cat=$?"';
       const c = launch({ runtime: rt, agent: 'a', proj, nodeExec: nodeExec(), command: ['bash', '-c', script, rt] });
-      // the agent socket is the sandbox's own door; it must exist for the bridge
       const r = await run(c);
       assert.equal(r.out.split('\n').slice(0, 1).join(), 'asks=[] socks=[]', r.out + r.err);
       assert.ok(!r.out.includes('secret-ask'), r.out);

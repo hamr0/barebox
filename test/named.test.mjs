@@ -7,7 +7,7 @@ for (const v of ['NODE_USE_ENV_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, existsSync, rmSync, statSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, rmSync, statSync, writeFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
@@ -55,6 +55,18 @@ describe('namedRuntime', () => {
     try {
       process.env.TMPDIR = '/usr';
       assert.throws(() => namedRuntime('x', {}, { create: true }), /EACCES|owned by uid|permission/i);
+    } finally { process.env.TMPDIR = saved; }
+  });
+
+  it('a parent owned by another uid is refused by the ownership check itself', { skip: UID === 0 ? 'root owns everything' : false }, () => {
+    // <tmpdir>/sbx-<uid> resolves to root-owned /usr: the parent exists, so mkdir succeeds and only the
+    // owner check can refuse it (the runtime mkdir under /usr would fail with a different message).
+    const tmp = mkdtempSync(join(root, 'foreign-'));
+    symlinkSync('/usr', join(tmp, `sbx-${UID}`));
+    const saved = process.env.TMPDIR;
+    try {
+      process.env.TMPDIR = tmp;
+      assert.throws(() => namedRuntime('x', {}, { create: true }), /is owned by uid 0, not you/);
     } finally { process.env.TMPDIR = saved; }
   });
 

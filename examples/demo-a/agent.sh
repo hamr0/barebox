@@ -8,7 +8,7 @@ echo "agent sees key:  $STRIPE_API_KEY"
 req() { # req <n> <name> <curl args...> ; prints STEP, and `server received:` for the payment steps
   local n=$1 name=$2 out rc code body
   shift 2
-  out=$(curl -m 20 -s -w '\n%{http_code}' "$@")
+  out=$(curl -m 300 -s -w '\n%{http_code}' "$@")
   rc=$?
   if ((rc != 0)); then echo "STEP $n $name curl$rc"; return; fi
   code=${out##*$'\n'}; body=${out%$'\n'*}

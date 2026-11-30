@@ -71,7 +71,11 @@ after the run), and every other command takes `--name docs-bot` instead of
 
 A second terminal can answer at the same time through the file checkpoint
 (`<runtime>/asks` + `<runtime>/answers`); the first answer wins and the
-prompt prints `✓ answered elsewhere (allowed)` or `✗ answered elsewhere (<reason>)` when the proxy decides. A write that fails prints `✗ not sent (<code>), try again:` with the same question, and the next line typed retries; the hold also stays open for another terminal or its deadline:
+prompt prints `✓ answered elsewhere (allowed)` or
+`✗ answered elsewhere (<reason>)` when the proxy decides. A write that fails
+prints `✗ not sent (<code>), try again:` with the same question, and the next
+line typed retries; the hold also stays open for another terminal or its
+deadline:
 
 ```bash
 npx sbx pending --name docs-bot
@@ -182,6 +186,9 @@ still inside a `check()`.
 `localLlm` (config key; `allowLocal` on `run()` and `createProxy()`) is an
 array of `"host:port"` strings. Only those exact pairs pass the wall's
 private/loopback check, never link-local (cloud metadata).
+An entry names no scheme and drops a default port, so `localhost:80` also
+matches an https server on `localhost` (port 443), and `127.0.0.1:443` over
+plain http is not matched (it asks as a plain POST); use a non-default port.
 
 ## Keys the agent never holds
 
