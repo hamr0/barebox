@@ -444,7 +444,7 @@ export function createProxy(opts) {
       // A parked request's pending ask ends here: handleRequest, awaiting
       // its gate, then forwards or refuses.
       onApprove: (h) => h.finish({ decision: 'allow' }),
-      onDeny: (h, reason) => h.finish({ decision: 'deny', reason }),
+      onDeny: (h, reason, answered) => h.finish({ decision: 'deny', reason, ...(answered ? { answered: true } : {}) }),
     }) : null;
   } catch (e) {
     releaseClaim();
@@ -560,8 +560,10 @@ export function createProxy(opts) {
    * @property {string|null} heldId id of the held body file, once spooled
    * @property {((reason: string) => void)|null} endAsk end a not-yet-parked ask as a denial
    * @property {Buffer|null} decodedHead copy of the first 4 KB of a gzip/deflate body, decoded (the ask preview)
+   * @property {'none'|'other'|''} modelKey 'none' (no key header) or 'other' for a model call whose key is not this run's; '' otherwise
    * @property {string} keyLast4 last 4 characters of a model key that is not this run's ('' when none): shown in the ask, never the key
    * @property {string|null} askRule the rule the human channel was asked about (null: not asked)
+   * @property {boolean} answered a person's answer or the hold timeout ended the ask (set by the hold's `finish`); false for a cancel, a close or a failure
    * @property {import('./effect.js').Effect|null} effect the recipient/amount/currency fields found in the body of a floor request (ask file only, never the audit); null when there is none
    */
 
@@ -601,18 +603,19 @@ export function createProxy(opts) {
       let dead = false;
       /** @type {import('node:fs').WriteStream|null} */
       let ws = null;
-      /** @param {{ decision: 'allow' | 'deny', reason?: string }} d */
+      /** @param {{ decision: 'allow' | 'deny', reason?: string, answered?: boolean }} d */
       const finish = (d) => {
         if (settled) return;
         settled = true;
         ctx.endAsk = null;
+        ctx.answered = d.answered === true;
         resolve(d);
       };
-      /** @param {string} reason @param {number} [status] */
-      const refuse = (reason, status) => {
+      /** @param {string} reason @param {number} [status] @param {boolean} [answered] the hold timeout ended it */
+      const refuse = (reason, status, answered) => {
         if (settled) return; // a late failure must not rewrite the settled deny's status
         if (status) ctx.status = status;
-        finish({ decision: 'deny', reason });
+        finish({ decision: 'deny', reason, ...(answered ? { answered: true } : {}) });
       };
       const abort = () => {
         if (dead) return;
@@ -631,7 +634,7 @@ export function createProxy(opts) {
       if (!sock || sock.destroyed) { refuse('client gone'); return; }
       const slot = queue.reserve(agent, {
         onReady: () => stream(),
-        onExpire: (why) => { abort(); refuse(why); },
+        onExpire: (why, answered) => { abort(); refuse(why, undefined, answered); },
       });
       if (slot.state === 'full') { ctx.freeWork(); refuse('hold queue full', 429); return; }
       ctx.endAsk = (why) => fail(why);
@@ -674,6 +677,7 @@ export function createProxy(opts) {
             effect: ctx.effect ?? undefined,
             ...(event.action?.floor ? { floor: { kind: String(event.action.floor), entry: String(event.action.floorEntry) } } : {}),
             ...(ctx.keyLast4 ? { keyLast4: ctx.keyLast4 } : {}),
+            ...(ctx.modelKey ? { modelKey: ctx.modelKey } : {}),
             sock, note: event.rule ?? 'ask', letter: event.rwxLetter, finish,
             slot, arrivedAt: slot.arrivedAt }) !== null;
         };
@@ -819,7 +823,22 @@ export function createProxy(opts) {
           unknownKey = otherKey(creq.headers, found);
           const open = unknownKey?.hash ? keyAsks.get(unknownKey.hash) : undefined;
           if (!open) break;
-          if (await open === 'deny') {
+          // A waiter holds a place among the agent's waiters (the queue owns the count), and loses it
+          // when its client goes or the ask ends.
+          const release = holds ? holds.wait(agent) : () => {};
+          if (!release) {
+            discard(creq);
+            denyRes(cres, 429, 'denied: hold queue full');
+            return;
+          }
+          /** @type {() => void} */
+          let onGone = () => {};
+          const gone = new Promise((r) => { onGone = () => r('gone'); cres.once('close', onGone); });
+          const r = await Promise.race([open, gone]);
+          cres.off('close', onGone);
+          release();
+          if (r === 'gone') { discard(creq); return; }
+          if (r === 'deny') {
             discard(creq);
             denyRes(cres, 403, 'denied: model key');
             return;
@@ -850,7 +869,7 @@ export function createProxy(opts) {
       /** @type {RequestCtx} */
       const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee,
         hasBody, chunks: [], over: false, freeWork, asked: false, status: null, heldId: null,
-        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', askRule: null };
+        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', modelKey: unknownKey ? (unknownKey.hash ? 'other' : 'none') : '', askRule: null, answered: false };
       let cardLike = false;
       if (hasBody) {
         if (await readWorkBody(ctx)) return;
@@ -874,7 +893,8 @@ export function createProxy(opts) {
       if (settleKey) {
         const keyAsk = ctx.asked && !String(ctx.askRule).startsWith('flags.');
         if (keyAsk && d.outcome === 'allow' && unknownKey?.hash) rememberKey(unknownKey.hash);
-        settleKey(!keyAsk ? 'none' : d.outcome === 'allow' ? 'allow' : 'deny');
+        // Only a person's answer or the hold timeout denies the waiters; a cancel, a close or a failure lets the next one ask.
+        settleKey(!keyAsk ? 'none' : d.outcome === 'allow' ? 'allow' : ctx.answered ? 'deny' : 'none');
       }
       if (d.outcome === 'allow') {
         const common = { agent, method, url: urlStr, headers: withSecrets(ctx.headers), cres,

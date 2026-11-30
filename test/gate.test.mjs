@@ -19,6 +19,7 @@ import { createProxy } from '../src/proxy.js';
 import { run } from '../src/run.js';
 import { gateFor as policyGate, MODES, modelTools, modelList, buildTools, toolFor, emptyMatcher } from '../src/policy.js';
 import { runtimePaths } from '../src/runtime.js';
+import { questionLines } from '../src/prompt.js';
 import { startHttp } from './fixtures/upstream.mjs';
 import { bwrapUsable, hasBin } from './fixtures/probes.mjs';
 
@@ -342,6 +343,18 @@ describe('M11: the domains you list ask in every mode and show the effect', () =
       assert.ok(checks.length >= 1);
       assert.equal(checks[0].action.floorEntry, '127.0.0.1');
       assert.ok(!JSON.stringify(t.gateLines().filter((l) => l.action?.rid === checks[0].action.rid)).includes('effect'));
+    });
+  });
+
+  it('a body read with no recognised field asks, and its question says nothing was recognised', { timeout: 20000 }, async () => {
+    await withProxy({ mode: 'trust', ...floorOf() }, async (t) => {
+      const { done } = t.send('plain', Buffer.from('{"destination":"acct_9","payee":"bob"}'), { headers: JSON_H });
+      const [h] = await t.parked();
+      const ask = t.askOf(h.id);
+      assert.deepEqual(ask.effect, { notRead: null, recipient: [], amount: [], currency: [] });
+      assert.ok(questionLines(ask).includes('   Effect: body read, no recipient, amount or currency field recognised'), questionLines(ask).join('\n'));
+      t.answer(h.id, { decision: 'deny' });
+      await done;
     });
   });
 

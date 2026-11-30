@@ -326,7 +326,7 @@ a key header (`x-api-key`, or `Authorization` without `Bearer `) that holds a bo
 a human already allowed in this run. Any other key, or none, makes it a plain `http.POST` (`x`): it asks in `ask`
 and `auto`, passes in `trust`, and the card floor applies. The ask shows only the key's last 4 characters; an allow
 remembers the key's SHA-256 in the proxy's memory for this run (nothing is stored, a deny is not remembered, and
-parallel calls with one unknown key share one ask). The audit action carries `modelKey: "other"`, never key bytes.
+parallel calls with one unknown key share one ask: they wait behind it, at most 16 waiting per agent, past that 429 `hold queue full`; only a person's answer or the hold timeout denies them, a client that goes or a full hold line lets the next one ask). With no key the question says `a model call with no key`; with a key under 8 characters it shows no last 4. The audit action carries `modelKey: "other"`, never key bytes.
 `localLlm` endpoints are always model calls, with no key check.
 
 Label folders are hidden inside the sandbox like the config file, so the agent

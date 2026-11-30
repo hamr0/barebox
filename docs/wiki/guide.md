@@ -58,6 +58,8 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 - **Up to 5 fields of a kind** are all listed. With more than 5, none are listed ("more than 5 fields"), because then barebox can't tell you which one is real.
 - **When the body can't be read** (over 64 KB, multipart, an encoding barebox doesn't decode, bad JSON), the question says `Effect: not read (...)` and still asks.
 - **Data** is a masked preview of the body, at most 4 KB. It lives only in the ask, never in the audit file.
+- **When the body was read but no field was recognised**, the question says `Effect: body read, no recipient, amount or currency field recognised`.
+- **A model call with a key that is not this run's** asks once per key: parallel calls with one new key share one question, and past 16 waiting, more get 429. Only your answer (or the hold timeout) denies them all; if the first call's client goes away, the next one asks. With no key, or a key too short to show its last 4, the question says `a model call with no key` or `a model call with a key that is not this run's`.
 
 **From a second terminal:** name the sandbox with `--name docs-bot`, then use `sbx pending --name docs-bot`, `sbx approve h1 --name docs-bot` or `sbx deny h1 --name docs-bot`.
 
