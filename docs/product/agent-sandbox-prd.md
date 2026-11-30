@@ -176,6 +176,38 @@ Why this order (plan Nov 29): the floor (M11) stands only on the two shared bloc
 - Decided (Nov 29, user): no default `hosts.allow` ships (was open, docs/archive/agent-sandbox-prd.md:744).
 - Decided (Nov 11, user; still true after the Nov 29 cut of "allow always"): `x` and floor asks never offer "allow always". A floor ask is never remembered, and an `x` ask offers allow once or deny only, so a remembered answer can never turn a send or a payment free (docs/archive/agent-sandbox-prd.md:745).
 
+### M14 decisions (Nov 30, user, interview rounds 1-2)
+
+Facts checked first (m14 at 29becb1): the host decision goes before `checkUpstream` at its three call sites, `forward` (`src/proxy.js:321`, rechecks every request inside a tunnel by its own host), `handleRequest` (`:737`) and `handleConnect` (`:1110`). The sandbox has no network of its own (`--unshare-net`, `src/launcher.js`), so the proxy is the only way out. The TCP door's `tcp` agent carries the same HTTP and CONNECT traffic, so it needs no rule of its own. Host matching reuses `src/lists.js`; parallel asks reuse the M12 `keyAsks` pattern.
+
+- Host identity: an allow covers the exact name (case-insensitive, trailing dot ignored) on any port. Sibling subdomains ask on their own. An IP literal asks like any host and shows the IP. No parent-domain allow (it would need the public-suffix list).
+- Scope: "allow for this run" holds for the whole run, for every agent behind the proxy (as M12 keeps an allowed key).
+- Deny: a person's deny is kept for the run, so a retrying agent cannot repeat the question; a hold-timeout deny is not kept. Parallel requests to one new host share one ask (at most 16 waiters per agent, as M12).
+- First-run noise: the guide carries a copy-paste starter `hosts.allow` for common dev hosts (docs only, not a shipped default). At the end of a run `sbx` prints the hosts allowed in it as one line to paste. No cross-run memory or highlight of earlier allows: it would be "allow always" under another name.
+- Run start: `sbx run` prints one summary line from config only, e.g. `hosts: 6 allowed, 2 denied in config; other hosts ask on first contact`.
+- No terminal (CI, `--json`, piped): a host on neither list is denied at once with a clear 403 reason, and the end line lists it. Other asks (x, floor, keys) keep today's hold timeout.
+- Two asks for one request: a write to a new host asks the host question first (allow for this run, deny); if allowed, the request then gets its usual question. Each keeps its own rule; the floor stays never remembered.
+- The question shows host, method and the URL path and query cut to about 200 characters, through `safe()` and card masking, with the full length, so data riding in the first request is visible to the person deciding.
+
+Round 3 (Nov 30, user):
+
+- HTTPS: a host in `hosts.deny` gets 403 at CONNECT. A host on neither list opens its tunnel with no DNS (cert minted only) and asks on the first request inside it, so the question shows the URL; `forward` resolves only after the allow. `checkUpstream` at CONNECT runs only for a host already allowed.
+- Library: config key `hosts.unknown: 'ask' | 'deny'`, default `ask`; `sbx run` with no terminal sets `deny`.
+- An ask answer covers the exact name only; `*.domain` exists only as a config entry (confirmed round 3).
+- Per-sandbox differences come from `--mode` and each run's own answers; `hosts.allow` and `hosts.deny` are read from the one config file at `sbx run` start and shared by every sandbox. Per-sandbox host lists are not built (open idea, no use case yet).
+- Per-sandbox policy is its own module right after M14 (M17 below), not part of M14.
+- Out of scope: data to a host already allowed (known gap, section 10); the first-contact ask in `trust` (only `hosts.deny` applies there); "allow always" and any cross-run memory.
+- POC (module 0, go/no-go): zero DNS lookups for a denied or not-yet-allowed host, one after the allow, measured with a resolver spy across plain HTTP, CONNECT with TLS, plain HTTP in a tunnel, an inner Host different from the CONNECT host, the TCP door and a redirect. Red if the host check lands after `checkUpstream` on any path. Run in a real shell (sockets).
+
+### M17 profiles: a policy per sandbox or group (decided Nov 30, user)
+
+Need: spawn as many sandboxes as wanted; agents with the same goal share one policy, another set or a single agent gets its own (allow or block other things). Today every `sbx run` reads the same `hosts`, `floor` and `secrets`; only `--mode` and each run's answers differ.
+
+- Shape: named profiles in the one config file, `profiles: { "<name>": { ... } }`, chosen per run with `sbx run --profile <name>`. Many sandboxes can share a profile; no `--profile` means the top-level config. No `--config` flag, no second file.
+- A profile may set `mode`, `hosts` (`allow`, `unknown`; `deny` add only) and `secrets`. Other keys stay top-level only.
+- Safety: a profile can tighten, never loosen the floor; it cannot remove an inherited `hosts.deny` entry, and floor asks hold in every profile.
+- Order: its own module right after M14, with its own short interview (merge rules per key, unknown profile name, how `sbx pending` shows the profile) and POC.
+
 ### M16 open question (Nov 10)
 
 Resolved Nov 29 (user): option (a). rwxlite reaches barebox through rwxmap as a pin bump like M8, whenever rwxmap ships it; option (b) is dropped because it breaks the runtime dependency rule. The text below is the Nov 10 record.
