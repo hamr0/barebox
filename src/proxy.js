@@ -31,6 +31,17 @@ import { Gate, hostMatcher } from 'bareguard';
 
 const AGENT = Symbol('agent');
 const SECURE = Symbol('secure');
+
+/** The URL a proxied request targets (absolute-form, else built from Host), or null when it has none. @param {import('node:http').IncomingMessage} creq */
+function targetUrl(creq) {
+  const target = creq.url || '';
+  try {
+    if (/^https?:\/\//i.test(target)) return new URL(target);
+    const host = creq.headers.host;
+    if (!host) return null;
+    return new URL(`${/** @type {any} */ (creq.socket)[SECURE] === true ? 'https' : 'http'}://${host}${target}`);
+  } catch { return null; }
+}
 const IP_RE = /^\d+\.\d+\.\d+\.\d+$/;
 // Hop-by-hop headers must not be forwarded: node's HTTP stack re-frames.
 const HOP_REQ = new Set(['proxy-connection', 'proxy-authorization']);
@@ -285,7 +296,9 @@ export function createProxy(opts) {
   // The one writer of a proxied HTTP error: logs it, answers it.
   function denyRes(cres, code, note) {
     const sock = cres.socket;
-    log({ ev: 'deny', agent: agentOf(sock), code, note });
+    const req = cres.req;
+    const url = req ? (targetUrl(req)?.toString() ?? req.url) : undefined;
+    log({ ev: 'deny', agent: agentOf(sock), code, note, ...(req?.method ? { method: req.method } : {}), ...(url ? { url } : {}) });
     try {
       if (!cres.headersSent && !sock.destroyed) {
         cres.writeHead(code, { 'content-type': 'text/plain', connection: 'close' });
@@ -806,17 +819,8 @@ export function createProxy(opts) {
   async function handleRequest(creq, cres) {
     const sock = creq.socket;
     const agent = agentOf(sock);
-    const secure = sock[SECURE] === true;
-    const target = creq.url || '';
-    let url;
-    try {
-      if (/^https?:\/\//i.test(target)) url = new URL(target);
-      else {
-        const host = creq.headers.host;
-        if (!host) throw new Error('no host');
-        url = new URL(`${secure ? 'https' : 'http'}://${host}${target}`);
-      }
-    } catch { denyRes(cres, 400, 'bad request target'); return; }
+    const url = targetUrl(creq);
+    if (!url) { denyRes(cres, 400, 'bad request target'); return; }
     const method = creq.method;
     if (!method) { denyRes(cres, 400, 'bad request method'); return; }
     const urlStr = url.toString();
@@ -890,7 +894,7 @@ export function createProxy(opts) {
       let settled = /** @type {'allow'|'deny'|'timeout'|'none'} */ ('none');
       try {
         d = await askHost(creq, cres, agent, method, urlStr, hd.host);
-        // A person's answer is remembered, so the waiters re-decide; the hold timeout denies them; after a cancel, a close or a failure (`'none'`) the host is still unknown, so the next waiter asks.
+        // A person's answer is remembered, so the waiters re-decide; the hold timeout denies them. A cancel or a close settles 'deny' without remembering, and a failure leaves 'none'; either way the waiters re-decide, find the host still unknown, and the next one asks.
         settled = d.timedOut ? 'timeout' : d.outcome === 'allow' ? 'allow' : 'deny';
       } finally {
         hostAsks.delete(hd.host);

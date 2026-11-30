@@ -47,7 +47,7 @@ const linesOf = (file) => {
  * One proxy on its own runtime, torn down after `fn`. `mode` builds the real
  * policy gates unless `gateFor` is given; `gateFor: null` is forward-all.
  */
-async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redact } = {}, fn) {
+async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redact, proxyOpts = {} } = {}, fn) {
   const rt = mkdtempSync(join(tmpdir(), 'bb-audit-'));
   const paths = runtimePaths(rt);
   const proxy = createProxy({ port: 0, logFile: paths.audit, runtime: rt, clientIdleMs: 5000,
@@ -56,6 +56,7 @@ async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redac
       gateFor: gateFor ?? ((agent, { humanChannel }) =>
         policyGate({ agent, mode, auditPath: paths.audit, humanChannel })) }),
     ...(redact ? { redact } : {}),
+    ...proxyOpts,
     hold: { timeoutMs: 15000, pollMs: 25, ...hold } });
   const { port } = await proxy.ready;
   const t = {
@@ -213,6 +214,49 @@ describe('one audit file', () => {
       assert.match(resp.meta.url, /m=FWDALL/);
       await waitFor(() => t.lines().find((l) => l.verdict === 'deny'), 'deny annotate');
       assert.ok(t.lines().every((l) => l.run_id && l.seq), 'bareguard-stamped lines');
+    });
+  });
+});
+
+describe('a refused request names its method and URL', () => {
+  it('a 400 without Host, a host deny and a host-ask hold timeout each leave a deny line with method and url', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    const denyOf = (t, path) => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'deny' && l.meta?.url?.includes(path));
+    await withProxy({ hold: { timeoutMs: 600 }, proxyOpts: { hosts: { deny: ['denied.test'], unknown: 'ask' } } }, async (t) => {
+      const get = (host, path) => new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'GET', path: `http://${host}${path}`, headers: { host } },
+          (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end();
+      });
+      // 400: HTTP/1.0 with no Host, so the raw target is all there is.
+      const rawPath = `/only-path-${id}`;
+      await new Promise((resolve) => {
+        const s = net.connect(t.port, '127.0.0.1');
+        s.on('error', () => {}); s.on('data', () => {}); s.on('close', resolve);
+        s.write(`GET ${rawPath} HTTP/1.0\r\n\r\n`);
+      });
+      const bad = await waitFor(() => denyOf(t, rawPath), 'the 400 deny line');
+      assert.equal(bad.meta.code, 400);
+      assert.equal(bad.meta.method, 'GET');
+      assert.equal(bad.meta.url, rawPath);
+      // 403: hosts.deny.
+      const denyPath = `/deny-${id}`;
+      assert.equal(await get('denied.test', denyPath), 403);
+      const hd = await waitFor(() => denyOf(t, denyPath), 'the host deny line');
+      assert.equal(hd.meta.code, 403);
+      assert.equal(hd.meta.method, 'GET');
+      assert.equal(hd.meta.url, `http://denied.test${denyPath}`);
+      // Hold timeout: one ask is open, the second request waits and is refused with the first.
+      const p1 = `/ask1-${id}`; const p2 = `/ask2-${id}`;
+      const rs = await Promise.all([get('slow.test', p1), (async () => { await nap(150); return get('slow.test', p2); })()]);
+      assert.deepEqual(rs, [403, 403]);
+      const waiter = await waitFor(() => denyOf(t, p2), 'the waiter deny line');
+      assert.match(waiter.meta.note, /hold timeout/);
+      assert.equal(waiter.meta.method, 'GET');
+      assert.equal(waiter.meta.url, `http://slow.test${p2}`);
+      const asker = await waitFor(() => denyOf(t, p1), 'the asker deny line');
+      assert.equal(asker.meta.method, 'GET');
+      assert.equal(asker.meta.url, `http://slow.test${p1}`);
     });
   });
 });
