@@ -444,7 +444,7 @@ export function createProxy(opts) {
       // A parked request's pending ask ends here: handleRequest, awaiting
       // its gate, then forwards or refuses.
       onApprove: (h) => h.finish({ decision: 'allow' }),
-      onDeny: (h, reason, answered) => h.finish({ decision: 'deny', reason, ...(answered ? { answered: true } : {}) }),
+      onDeny: (h, reason, answered) => h.finish({ decision: 'deny', reason, answered }),
     }) : null;
   } catch (e) {
     releaseClaim();
@@ -608,14 +608,15 @@ export function createProxy(opts) {
         if (settled) return;
         settled = true;
         ctx.endAsk = null;
-        ctx.answered = d.answered === true;
-        resolve(d);
+        const { answered, ...rest } = d; // the one place `answered` is set: present only when true
+        ctx.answered = answered === true;
+        resolve(ctx.answered ? d : rest);
       };
       /** @param {string} reason @param {number} [status] @param {boolean} [answered] the hold timeout ended it */
       const refuse = (reason, status, answered) => {
         if (settled) return; // a late failure must not rewrite the settled deny's status
         if (status) ctx.status = status;
-        finish({ decision: 'deny', reason, ...(answered ? { answered: true } : {}) });
+        finish({ decision: 'deny', reason, answered });
       };
       const abort = () => {
         if (dead) return;
