@@ -279,6 +279,30 @@ describe('a refused request names its method and URL', () => {
       for (const leak of ['hunter2pass', 'user:', '4111111111111111']) assert.ok(!raw.includes(leak), `no ${leak} in the audit line`);
     });
   });
+
+  it('a parked hold\'s annotate line masks userinfo and card numbers in meta.url too', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    await withProxy({}, async (t) => {
+      // Same parking pattern as 'a hold joins': an auto-mode POST asks, so a hold parks.
+      const done = new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'POST',
+          path: `http://user:hunter2pass@127.0.0.1:${up.port}/plain/m-${id}?card=4111111111111111`,
+          headers: { host: `127.0.0.1:${up.port}`, 'content-length': 5 } },
+        (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end('m=ONE');
+      });
+      done.catch(() => {});
+      const [h] = await t.parked();
+      const line = await waitFor(() => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'hold' && l.meta?.id === h.id), 'the hold line');
+      assert.equal(line.meta.url, `http://***@127.0.0.1:${up.port}/plain/m-${id}?card=************1111`);
+      t.answer(h.id, { decision: 'deny' });
+      await done;
+      // Annotate lines only: the gate's own check line (phase gate, action.url) is bareguard's and not asserted here.
+      const raw = readFileSync(t.paths.audit, 'utf8').split('\n').filter((l) => l.includes(`m-${id}`) && l.includes('"phase":"annotate"')).join('\n');
+      assert.ok(raw.length > 0);
+      for (const leak of ['hunter2pass', 'user:', '4111111111111111']) assert.ok(!raw.includes(leak), `no ${leak} in the annotate lines`);
+    });
+  });
 });
 
 describe('the body fact', () => {

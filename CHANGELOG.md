@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Security
 
 - The first request to a host you never chose no longer leaves unasked in `ask` and `auto`, and its name is not resolved before the decision (a tunnel to it opens with no DNS and asks on its first request). Data sent to a host you allowed, and every host in `trust`, is still unchecked.
+- Every refused request's audit `deny` line names its method and URL, refusals before the gate included (a bad target, a host deny, the wall, a hold timeout, a full hold queue). In barebox's own audit lines the URL has userinfo masked whole and card numbers masked to their last 4 digits. bareguard's gate decision lines still keep the URL as sent.
 
 ## [0.14.0] - 2026-11-30
 

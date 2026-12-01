@@ -279,6 +279,11 @@ it between runs (no proxy running) to start a new one.
   its outcome share `meta.id`; a request with a body gets one `body` line,
   `meta: { agent, rid, bodyBytes, bodySha256 }`, joined to its gate line by
   `action.rid`.
+- Every refused request has a `deny` line with `meta: { agent, code, note, method, url }`,
+  refusals before the gate included (a bad target, a host deny, the wall, a hold
+  timeout, a full hold queue). Without a `Host` header, `url` is the raw target.
+- In barebox's own lines, `url` (in `meta` and in `where`) has userinfo masked whole (`http://***@host/...`) and card
+  numbers masked to their last 4 digits. bareguard's gate lines keep the URL as sent.
 - Lines for an agent whose gate is not built, and every line when `gateFor` is
   omitted, are written by a runtime-level `sbx` gate (`meta.agent` names the
   agent).

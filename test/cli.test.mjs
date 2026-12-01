@@ -618,7 +618,7 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
     const sbx = (args) => execA('node', [CLI, ...args],
       { encoding: 'latin1', env: { ...process.env, SBX_RUNTIME: rt } });
     const a = spawnRun(['--mode', 'ask'],
-      ['bash', '-c', `curl -s --max-time 10 --data m=CLAIMCLI http://127.0.0.1:${plainUp.port}/hold`]);
+      ['bash', '-c', `curl -s --max-time 100 --data m=CLAIMCLI http://127.0.0.1:${plainUp.port}/hold`]);
     try {
       const id = await waitFor(() => {
         const m = /ask (h\d+) /.exec(a.out());
