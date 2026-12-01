@@ -13,7 +13,7 @@
 // `--name <n>` names the sandbox (agent name + runtime dir, runtime.js namedRuntime) and every
 // command takes `--name` instead of SBX_RUNTIME (both together: exit 2).
 //
-// sbx run [--mode ask|auto|trust] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...]
+// sbx run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...]
 // Runs one sandboxed agent start-to-finish in this process (project = cwd).
 // The runtime is SBX_RUNTIME when set, else a short temp dir (printed to
 // stderr so a second terminal can approve from it). With --json, stdout
@@ -45,7 +45,7 @@ import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, r
 
 // Seconds a held request waits when no one is at a terminal and neither --hold nor holdTimeoutSec is set.
 const HOLD_NO_TERMINAL_SEC = 180;
-const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...] | pending|diff|rollback [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | commit [--name <n>] [--skip-conflicts]  (--name replaces SBX_RUNTIME; --agent stays for diff/commit/rollback)';
+const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...] | pending|diff|rollback [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | commit [--name <n>] [--skip-conflicts]  (--name replaces SBX_RUNTIME; --agent stays for diff/commit/rollback)';
 
 /** Hold ids the CLI accepts: `h<n>` only. Anything else is a usage error, never a path. */
 const HOLD_ID_RE = /^h\d+$/;
@@ -199,7 +199,7 @@ async function run(args) {
   if (sep < 0) usage();
   const flags = args.slice(0, sep);
   const command = args.slice(sep + 1);
-  /** @type {{ name?: string, mode?: string, hold?: string, json?: boolean, overlay?: boolean }} */
+  /** @type {{ name?: string, mode?: string, profile?: string, hold?: string, json?: boolean, overlay?: boolean }} */
   let values;
   try {
     ({ values } = parseArgs({
@@ -207,6 +207,7 @@ async function run(args) {
       options: {
         name: { type: 'string' },
         mode: { type: 'string' },
+        profile: { type: 'string' },
         hold: { type: 'string' },
         json: { type: 'boolean' },
         overlay: { type: 'boolean' },
@@ -221,7 +222,7 @@ async function run(args) {
   /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
   let cfg;
   try {
-    cfg = resolveConfig({ mode: values.mode, hold: values.hold });
+    cfg = resolveConfig({ mode: values.mode, profile: values.profile, hold: values.hold });
   } catch (e) {
     err(e instanceof Error ? e.message : String(e));
     process.exit(2);
@@ -267,11 +268,12 @@ async function run(args) {
     })
     : null;
   const prompted = new Set(); // holds the prompt showed: their answer is shown there too
-  const emitAsk = (h) => {
+  const emitAsk = (rec) => {
+    const h = values.profile !== undefined ? { ...rec, profile: values.profile } : rec;
     if (prompt?.ask(h)) { prompted.add(h.id); return; }
-    const c = clean(h, ['id', 'agent', 'method', 'url', 'rule', 'bodyPreview']);
+    const c = clean(h, ['id', 'agent', 'method', 'url', 'rule', 'bodyPreview', 'profile']);
     if (json) out(JSON.stringify({ ev: 'ask', ...c }));
-    else out(`ask ${c.id} ${c.agent} ${c.method} ${askUrl(h)} rule=${c.rule}${floorTail(h)}${keyTail(h)}`);
+    else out(`ask ${c.id} ${c.agent} ${c.method} ${askUrl(h)} rule=${c.rule}${floorTail(h)}${keyTail(h)}${c.profile !== undefined ? ` profile=${c.profile}` : ''}`);
   };
   const emitDecided = (e) => {
     if (!json && prompted.delete(e.id)) return;
@@ -286,6 +288,7 @@ async function run(args) {
   } else err(name !== undefined
     ? `sandbox ${name} (answer from another terminal: sbx approve --name ${name} <id>)`
     : `runtime ${runtime} (answer with: SBX_RUNTIME=${shellQuote(runtime)} sbx approve <id>)`);
+  if (values.profile !== undefined) err(`profile ${safe(values.profile)} (mode ${mode})`);
   // M14: hosts on neither list ask when a person is here, else are refused; `trust` lets them through.
   const hostsUnknown = cfg.hosts?.unknown ?? (interactive ? 'ask' : 'deny');
   err(`hosts: ${cfg.hosts?.allow?.length ?? 0} allowed, ${cfg.hosts?.deny?.length ?? 0} denied in config; other hosts ${

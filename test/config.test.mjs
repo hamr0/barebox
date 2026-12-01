@@ -5,7 +5,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -182,7 +182,7 @@ describe('config file', () => {
 
   it('a fromEnv variable that is not set fails at startup, naming the secret and never a value', () => {
     const { XDG_CONFIG_HOME, file } = xdg(JSON.stringify({ secrets: { STRIPE_API_KEY: { fromEnv: 'NOT_SET_ANYWHERE', hosts: ['api.stripe.com'] } } }));
-    assert.throws(() => loadConfig({ XDG_CONFIG_HOME }),
+    assert.throws(() => resolveConfig({}, { XDG_CONFIG_HOME }),
       (e) => e.message === `${file}: secret STRIPE_API_KEY: host variable NOT_SET_ANYWHERE is not set`);
   });
 
@@ -210,6 +210,125 @@ describe('config file', () => {
       const { XDG_CONFIG_HOME, file } = xdg(text);
       assert.throws(() => loadConfig({ XDG_CONFIG_HOME }), (e) => e.message.includes(file) && re.test(e.message), text);
     }
+  });
+
+  describe('profiles (M17)', () => {
+    const sec = (v, h = 'a.test') => ({ value: v, hosts: [h] });
+    const BASE = () => ({
+      mode: 'auto',
+      hosts: { allow: ['top.test'], deny: ['bad.test', 'both.test'], unknown: 'ask' },
+      secrets: { TOP: sec('top-real') },
+      profiles: {
+        web: { hosts: { allow: ['web.test'], deny: ['x.test', 'both.test'], unknown: 'deny' }, secrets: { KEY: sec('web-real') }, mode: 'ask' },
+        bare: {},
+      },
+    });
+    const withCfg = (c) => ({ XDG_CONFIG_HOME: xdg(JSON.stringify(c)).XDG_CONFIG_HOME });
+    const resolved = (flags, c = BASE()) => resolveConfig(flags, withCfg(c));
+
+    it('no --profile: the top level exactly, without a profiles key', () => {
+      const c = resolved({});
+      assert.equal(c.mode, 'auto');
+      assert.deepEqual(c.hosts, BASE().hosts);
+      assert.deepEqual(c.secrets, BASE().secrets);
+      assert.equal('profiles' in c, false);
+    });
+
+    it('mode: the profile replaces the top level; --mode beats both; a profile without mode keeps the top level', () => {
+      assert.equal(resolved({ profile: 'web' }).mode, 'ask');
+      assert.equal(resolved({ profile: 'web', mode: 'trust' }).mode, 'trust');
+      assert.equal(resolved({ profile: 'bare' }).mode, 'auto');
+    });
+
+    it('hosts: allow and unknown are replaced; deny is the union without duplicates', () => {
+      const c = resolved({ profile: 'web' });
+      assert.deepEqual(c.hosts.allow, ['web.test']);
+      assert.equal(c.hosts.unknown, 'deny');
+      assert.deepEqual(c.hosts.deny, ['bad.test', 'both.test', 'x.test']);
+      assert.equal('profiles' in c, false);
+    });
+
+    it('hosts: a profile that sets only allow keeps the top-level deny and unknown; one that sets no hosts changes nothing', () => {
+      const cfg = BASE(); cfg.profiles.web = { hosts: { allow: ['web.test'] } };
+      assert.deepEqual(resolved({ profile: 'web' }, cfg).hosts, { allow: ['web.test'], deny: ['bad.test', 'both.test'], unknown: 'ask' });
+      assert.deepEqual(resolved({ profile: 'bare' }).hosts, BASE().hosts);
+    });
+
+    it('hosts: a profile with deny only, over a top level with no hosts, gets that deny', () => {
+      const cfg = { profiles: { p: { hosts: { deny: ['x.test'] } } } };
+      assert.deepEqual(resolved({ profile: 'p' }, cfg).hosts, { deny: ['x.test'] });
+    });
+
+    it('secrets: the profile map replaces the top-level map whole, never merged by name', () => {
+      assert.deepEqual(resolved({ profile: 'web' }).secrets, { KEY: sec('web-real') });
+      assert.deepEqual(resolved({ profile: 'bare' }).secrets, BASE().secrets);
+    });
+
+    it('the other top-level keys pass through a profile unchanged', () => {
+      const cfg = BASE(); cfg.floor = { pay: ['pay.test'] }; cfg.env = { pass: ['TERM'] }; cfg.holdTimeoutSec = 7;
+      const c = resolved({ profile: 'web' }, cfg);
+      assert.deepEqual([c.floor, c.env, c.holdTimeoutSec], [{ pay: ['pay.test'] }, { pass: ['TERM'] }, 7]);
+    });
+
+    it('the config file is not changed by a run that picks a profile', () => {
+      const env = withCfg(BASE());
+      const file = configPath(env);
+      const before = readFileSync(file, 'utf8');
+      resolveConfig({ profile: 'web', mode: 'trust' }, env);
+      assert.equal(readFileSync(file, 'utf8'), before);
+      const a = loadConfig(env);
+      resolveConfig({ profile: 'web' }, env);
+      assert.deepEqual(a, loadConfig(env));
+    });
+
+    it('an unknown profile is an error naming it: with profiles, listing them; without, saying none are defined', () => {
+      assert.throws(() => resolved({ profile: 'nope' }), (e) => e.message === 'unknown profile "nope"; defined: web, bare');
+      assert.throws(() => resolved({ profile: 'nope' }, {}), (e) => e.message === 'unknown profile "nope"; no profiles are defined');
+      assert.throws(() => resolved({ profile: '__proto__' }, {}), /unknown profile "__proto__"/);
+      assert.throws(() => resolved({ profile: 'toString' }), /unknown profile "toString"; defined: web, bare/);
+    });
+
+    it('a key other than mode, hosts or secrets inside a profile is an error naming file, profile and key', () => {
+      for (const key of ['floor', 'env', 'labels']) {
+        const cfg = BASE(); cfg.profiles.web[key] = key === 'floor' ? { pay: ['pay.test'] } : key === 'env' ? { pass: ['X'] } : [];
+        const { XDG_CONFIG_HOME, file } = xdg(JSON.stringify(cfg));
+        assert.throws(() => resolveConfig({ profile: 'bare' }, { XDG_CONFIG_HOME }),
+          (e) => e.message.startsWith(`${file}: key "profiles" profile "web": key "${key}" is not allowed`), key);
+      }
+    });
+
+    it('a bad profile blocks every run, the plain one and one that picks another profile', () => {
+      const cfg = BASE(); cfg.profiles.web.hosts = { allow: ['Bad.COM'] };
+      const env = withCfg(cfg);
+      for (const flags of [{}, { profile: 'bare' }, { profile: 'web' }]) {
+        assert.throws(() => resolveConfig(flags, env), /key "profiles" profile "web": key "hosts" hosts\.allow\[0\]/, JSON.stringify(flags));
+      }
+      for (const [bad, re] of [[{ mode: 'yolo' }, /profile "web": key "mode" must be one of/], [{ secrets: { S: { value: 'v' } } }, /profile "web": key "secrets" secret S/], ['x', /profile "web" must be an object/]]) {
+        const c = BASE(); c.profiles.web = bad;
+        assert.throws(() => resolved({}, c), re);
+      }
+      assert.throws(() => resolved({}, { profiles: [] }), /key "profiles" must be an object/);
+    });
+
+    it('a profile name must follow the --name rule', () => {
+      for (const name of ['Web', 'a_b', '-a', 'a b', '', 'x'.repeat(33), '__proto__']) {
+        const { XDG_CONFIG_HOME, file } = xdg(`{"profiles":{${JSON.stringify(name)}:{}}}`);
+        assert.throws(() => resolveConfig({}, { XDG_CONFIG_HOME }),
+          (e) => e.message.startsWith(`${file}: key "profiles" profile name ${JSON.stringify(name)} must match`), name);
+      }
+      assert.deepEqual(Object.keys(resolved({}, { profiles: { 'a-1': {}, z: {} } })), Object.keys(resolved({}, {})));
+    });
+
+    it('fromEnv is checked on the effective secrets: used and unset throws; replaced away passes; no --profile still throws', () => {
+      const cfg = { secrets: { ENVSEC: { fromEnv: 'M17_UNSET_VAR', hosts: ['a.test'] } },
+        profiles: { replaces: { secrets: { OK: sec('v') } }, keeps: { mode: 'ask' }, uses: { secrets: { P: { fromEnv: 'M17_P_UNSET', hosts: ['a.test'] } } } } };
+      const env = withCfg(cfg); const { file } = { file: configPath(env) };
+      assert.equal(resolveConfig({ profile: 'replaces' }, env).secrets.OK.value, 'v');
+      assert.throws(() => resolveConfig({}, env), (e) => e.message === `${file}: secret ENVSEC: host variable M17_UNSET_VAR is not set`);
+      assert.throws(() => resolveConfig({ profile: 'keeps' }, env), /secret ENVSEC: host variable M17_UNSET_VAR is not set/);
+      assert.throws(() => resolveConfig({ profile: 'uses' }, env), (e) => e.message === `${file}: secret P: host variable M17_P_UNSET is not set`);
+      assert.equal(resolveConfig({ profile: 'uses' }, { ...env, M17_P_UNSET: 'x' }).secrets.P.fromEnv, 'M17_P_UNSET');
+    });
   });
 
   it('bad JSON is refused, naming the file', () => {

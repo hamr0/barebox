@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MODES } from './policy.js';
+import { AGENT_RE } from './runtime.js';
 import { floorList } from './lists.js';
 import { hostMatcher } from 'bareguard';
 
@@ -98,6 +99,24 @@ const checkHosts = (/** @type {any} */ v) => {
   return null;
 };
 
+/** Keys a profile may set; each reuses the validator of the same top-level key. */
+const PROFILE_KEYS = ['mode', 'hosts', 'secrets'];
+
+/** `profiles`: name -> `{ mode?, hosts?, secrets? }`. @param {unknown} v @returns {string|null} */
+const checkProfiles = (v) => {
+  if (!isObj(v)) return 'must be an object of name -> { mode?, hosts?, secrets? }';
+  for (const [name, p] of Object.entries(/** @type {Record<string, any>} */ (v))) {
+    if (!AGENT_RE.test(name)) return `profile name ${JSON.stringify(name)} must match ${AGENT_RE}`;
+    if (!isObj(p)) return `profile "${name}" must be an object`;
+    for (const [k, val] of Object.entries(p)) {
+      if (!PROFILE_KEYS.includes(k)) return `profile "${name}": key "${k}" is not allowed (only ${PROFILE_KEYS.join(', ')})`;
+      const bad = KEYS[/** @type {'mode'|'hosts'|'secrets'} */ (k)](val);
+      if (bad) return `profile "${name}": key "${k}" ${bad}`;
+    }
+  }
+  return null;
+};
+
 /** Validators by key; each returns an error string or null. */
 const KEYS = {
   mode: (v) => (MODES.includes(v) ? null : `must be one of ${MODES.join(', ')}`),
@@ -115,6 +134,7 @@ const KEYS = {
   hosts: checkHosts,
   env: checkEnv,
   secrets: checkSecrets,
+  profiles: checkProfiles,
 };
 
 /**
@@ -132,7 +152,7 @@ export function configPath(env = process.env) {
  * Read the config file over the defaults. No file means defaults.
  *
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }>, profiles?: Record<string, { mode?: string, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }> }} the file's settings over the defaults (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} naming the file (and the key) on invalid JSON, an unknown key or a bad value
  */
 export function loadConfig(env = process.env) {
@@ -158,27 +178,60 @@ export function loadConfig(env = process.env) {
     const bad = KEYS[/** @type {keyof typeof KEYS} */ (k)](v);
     if (bad) throw new Error(`${file}: key "${k}" ${bad}`);
   }
-  // A secret read from the host environment must be there at startup (the name, never a value).
-  for (const [name, s] of Object.entries(data.secrets ?? {})) {
-    if (s.fromEnv !== undefined && !env[s.fromEnv]) {
-      throw new Error(`${file}: secret ${name}: host variable ${s.fromEnv} is not set`);
-    }
-  }
   return { ...DEFAULTS, ...data };
 }
 
 /**
+ * Lay one profile over the top-level settings: the profile's `mode`, `hosts.allow`,
+ * `hosts.unknown` and `secrets` replace the top level's when set; `hosts.deny` is
+ * the union, so a profile can add a deny but never remove one. Inputs are not changed.
+ *
+ * @param {ReturnType<typeof loadConfig>} top the file's settings without `profiles`
+ * @param {NonNullable<ReturnType<typeof loadConfig>['profiles']>[string]} p one validated profile
+ * @returns {Omit<ReturnType<typeof loadConfig>, 'profiles'>} the settings the run uses
+ */
+function withProfile(top, p) {
+  const out = { ...top };
+  if (p.mode !== undefined) out.mode = p.mode;
+  if (p.secrets !== undefined) out.secrets = p.secrets;
+  if (p.hosts !== undefined) {
+    out.hosts = { ...top.hosts, ...p.hosts };
+    const deny = [...new Set([...(top.hosts?.deny ?? []), ...(p.hosts.deny ?? [])])];
+    if (deny.length) out.hosts.deny = deny;
+  }
+  return out;
+}
+
+/**
  * Settings for one `sbx run`: a CLI flag beats the file, the file beats the default.
+ * With `flags.profile`, that profile is laid over the top level first: `mode`,
+ * `hosts.allow`, `hosts.unknown` and `secrets` are replaced when the profile
+ * sets them, `hosts.deny` is the union. The result has no `profiles` key.
  *
  * @param {object} [flags] values given on the command line
  * @param {string} [flags.mode] `--mode`
+ * @param {string} [flags.profile] `--profile`: a name under `profiles`
  * @param {string} [flags.hold] `--hold` (`"never"` or a positive integer of seconds, as typed)
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
  * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} as {@link loadConfig}
  */
 export function resolveConfig(flags = {}, env = process.env) {
-  const cfg = loadConfig(env);
+  const { profiles = {}, ...top } = loadConfig(env);
+  let cfg = top;
+  if (flags.profile !== undefined) {
+    if (!Object.hasOwn(profiles, flags.profile)) {
+      const names = Object.keys(profiles);
+      throw new Error(`unknown profile ${JSON.stringify(flags.profile)}; ${names.length ? `defined: ${names.join(', ')}` : 'no profiles are defined'}`);
+    }
+    cfg = withProfile(top, profiles[flags.profile]);
+  }
+  // A secret read from the host environment must be there at startup (the name, never a value).
+  for (const [name, s] of Object.entries(cfg.secrets ?? {})) {
+    if (s.fromEnv !== undefined && !env[s.fromEnv]) {
+      throw new Error(`${configPath(env)}: secret ${name}: host variable ${s.fromEnv} is not set`);
+    }
+  }
   let hold;
   if (flags.hold !== undefined) {
     hold = flags.hold === 'never' ? 'never' : /^\d+$/.test(flags.hold) ? Number(flags.hold) : flags.hold;
