@@ -282,7 +282,10 @@ it between runs (no proxy running) to start a new one.
   `action.rid`.
 - Every refused request has a `deny` line with `meta: { agent, code, note, method, url }`,
   refusals before the gate included (a bad target, a host deny, the wall, a hold
-  timeout, a full hold queue). Without a `Host` header, `url` is the raw target.
+  timeout, a full hold queue). Without a `Host` header, `url` is the raw target. A
+  refusal at the CONNECT step (an HTTPS host refused before any path is sent) has
+  `method: "CONNECT"` and `url` set to the `host:port` target. A request head over 64 KB is
+  refused before its first line is read, so its line has no method or url.
 - In barebox's own lines, `url` (in `meta` and in `where`) has userinfo masked whole (`http://***@host/...`) and card
   numbers masked to their last 4 digits. bareguard's gate lines keep the URL as sent.
 - Lines for an agent whose gate is not built, and every line when `gateFor` is

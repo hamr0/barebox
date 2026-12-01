@@ -262,6 +262,26 @@ describe('a refused request names its method and URL', () => {
     });
   });
 
+  it('a refusal at CONNECT (host deny, bad line, wall) names method CONNECT and the raw target', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    const denied = `denied-${id}.test`; const walled = `walled-${id}.test`; const bad = `bad_host!${id}`;
+    await withProxy({ proxyOpts: { hosts: { deny: [denied], allow: [walled] } },
+      unsafe: { resolveUpstream: async () => ['10.1.2.3'] } }, async (t) => {
+      const connect = (target) => new Promise((resolve) => {
+        let got = '';
+        const s = net.connect(t.port, '127.0.0.1');
+        s.on('error', () => {}); s.on('data', (d) => { got += d; }); s.on('close', () => resolve(got));
+        s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      });
+      for (const [target, code] of [[`${denied}:443`, 403], [`${bad}:443`, 400], [`${walled}:443`, 403]]) {
+        assert.match(await connect(target), new RegExp(`^HTTP/1\\.1 ${code}`));
+        const line = await waitFor(() => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'deny' && l.meta?.url === target), `the deny line for ${target}`);
+        assert.equal(line.meta.code, code);
+        assert.equal(line.meta.method, 'CONNECT');
+      }
+    });
+  });
+
   it('a refused request\'s audit line masks userinfo and card numbers in the url, in where and meta', { timeout: 30000 }, async () => {
     const id = crypto.randomBytes(4).toString('hex');
     await withProxy({ proxyOpts: { hosts: { deny: ['denied.test'] } } }, async (t) => {

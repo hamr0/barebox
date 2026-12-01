@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A request refused at the CONNECT step, mostly an HTTPS host refused before any path is sent, now has `method: "CONNECT"` and its `host:port` target on its audit `deny` line. 0.15.0 said every refused request's deny line names its method and URL, but these lines named neither; only the `host` line next to them named the host. Upgrade and inner `CONNECT` refusals now name their method too.
+
 ## [0.15.0] - 2026-12-01
 
 ### Added
