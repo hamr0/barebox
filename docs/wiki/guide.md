@@ -71,7 +71,7 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 
 **One at a time:** each agent has one held request at a time. Up to 16 more wait in line, and past that a request gets `429`. Model calls waiting behind one new-key question have their own limit of 16, so an agent can have at most 1 + 16 + 16 requests open.
 
-**An answer counts for that one request.** barebox saves no approvals: the next request asks again, and a new run starts clean. To change what asks for good, edit the config file.
+**An answer counts for that one request.** barebox saves no approvals: the next request asks again, and a new run starts clean. The exceptions last for the run only: a model key you allow, and a host you allow or deny (see "First contact"). To change what asks for good, edit the config file.
 
 ## What it blocks by default
 
@@ -88,8 +88,8 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 
 barebox is a guardrail against mistakes and prompt-injected agents, not a security boundary against a determined attacker. The kernel is shared, so use a VM for that. Known gaps:
 
-- **Data in a `GET` URL goes out free,** because reads are `r`.
-- **DNS resolves before the gate decides,** so data hidden in a hostname can leak.
+- **Data in a `GET` URL goes out free to a host you allowed,** because reads are `r`. A host on neither `hosts` list asks first in `ask` and `auto`, but in `trust` every host not on `hosts.deny` passes.
+- **DNS resolves before the gate decides for an allowed host,** so data hidden in a hostname can leak there, and for every host in `trust`. A host on `hosts.deny`, or on no list in `ask` and `auto`, is not resolved before the decision.
 - **Bodies over 64 KB are not scanned** for card numbers. `gzip` and `deflate` bodies are decoded for the scan, up to 64 KB of output. `br`, `zstd` and bodies that fail to decode are scanned as sent.
 - **`~/.claude` stays readable,** because Claude Code's sign-in refreshes itself.
 - **WebSocket is not supported:** it is refused, not relayed.
@@ -164,7 +164,7 @@ A full example:
 
 In `ask` and `auto`, the first request to a host on neither list asks: allow for this run, or deny. The question shows the host, the method and the first 200 characters of the path and query (with the full length), so data riding in the URL is visible. An allow covers that exact host name, on any port, for every agent in the run, and nothing is stored: a new run starts clean. A deny you type is kept for the run; a deny from the hold timeout is not. A write to a new host asks twice, the host first and then the usual question.
 
-At the end of the run `sbx` prints the hosts you allowed as one line to paste into `hosts.allow`, so you stay the only writer of the config file:
+At the start `sbx run` prints one `hosts:` line from the config (how many hosts are allowed and denied, and what happens to the rest). At the end of the run it prints the hosts you allowed as one line to paste into `hosts.allow`, so you stay the only writer of the config file:
 
 ```
 hosts allowed this run (add to hosts.allow): ["registry.npmjs.org","github.com"]

@@ -70,7 +70,7 @@ Then a payment stops like this, with the recipient, amount and currency pulled f
    Allow? [y/N] (hold h1)
 ```
 
-`y` allows it, anything else denies it (403, nothing leaves). An answer counts for that one request; nothing is saved. One held request per agent at a time; up to 16 more wait in line, plus up to 16 model calls waiting behind one new-key question; past either, `429`.
+`y` allows it, anything else denies it (403, nothing leaves). An answer counts for that one request; nothing is saved. The exceptions last for the run only: a model key you allow, and a host you allow or deny on first contact. One held request per agent at a time; up to 16 more wait in line, plus up to 16 model calls waiting behind one new-key question; past either, `429`.
 
 ## Blocked by default
 
@@ -80,12 +80,13 @@ Then a payment stops like this, with the recipient, amount and currency pulled f
 - **Private and local addresses,** checked after DNS on every resolved IP.
 - **Real API keys,** swapped in only after a yes, only over HTTPS, only to the key's own hosts.
 - **The agent answering its own asks,** and reading the config file.
+- **A host you never chose:** the first request to it asks (`ask` and `auto`), before its name is resolved; `hosts.deny` refuses a host in every mode. With no terminal an unknown host is refused at once.
 
 ## Not blocked yet
 
 barebox is a guardrail against mistakes and prompt-injected agents, not a VM. Known gaps (details in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#what-it-does-not-block)):
 
-- data in a `GET` URL, and data hidden in a hostname (DNS resolves before the gate);
+- data in a `GET` URL, and data hidden in a hostname, to a host you allowed or in `trust` (DNS resolves before the gate there);
 - bodies over 64 KB are not scanned for card numbers;
 - `~/.claude` stays readable.
 
