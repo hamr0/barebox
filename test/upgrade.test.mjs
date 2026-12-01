@@ -126,6 +126,7 @@ describe('an upgrade is refused at once', () => {
       const mine = lines.filter((l) => JSON.stringify(l).includes('denied: upgrade'));
       assert.equal(mine.length, 1, JSON.stringify(mine));
       assert.ok(JSON.stringify(mine[0]).includes(`${host}/ws`), 'the target is logged');
+      assert.equal(mine[0].meta.method, 'GET', 'the upgrade request\'s method is logged');
       assert.ok(!JSON.stringify(lines).includes('SECRETHEADER'), 'no header value is logged');
     });
   });
@@ -140,6 +141,11 @@ describe('a CONNECT inside a tunnel is refused at once', () => {
       assert.equal(r.status, 403, JSON.stringify(r.text));
       assert.equal(r.body.trim(), 'denied: connect');
       assert.ok(r.ms < 2000, `replied in ${r.ms} ms`);
+      await t.proxy.close();
+      const mine = readFileSync(t.paths.audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+        .filter((l) => JSON.stringify(l).includes('denied: connect'));
+      assert.equal(mine.length, 1, JSON.stringify(mine));
+      assert.equal(mine[0].meta.method, 'CONNECT', 'the inner CONNECT\'s method is logged');
     });
   });
 

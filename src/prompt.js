@@ -30,7 +30,7 @@ export const ANSI = { bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '
  */
 export const paint = (on, codes, text) => (on ? `${codes}${text}${ANSI.reset}` : text);
 
-/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect, keyLast4?: string, modelKey?: 'none'|'other' }} AskRecord */
+/** @typedef {{ id: string, agent?: string, method: string, url: string, rule: string, letter: string, bodyPreview?: string, expiresAt?: string|null, floor?: { kind: string, entry: string }, effect?: import('./effect.js').Effect, keyLast4?: string, modelKey?: 'none'|'other', profile?: string }} AskRecord */
 
 /**
  * The `To:` / `Amount:` / `Currency:` lines of a floor request, or one `Effect:` line saying why none was read.
@@ -128,9 +128,10 @@ export function questionLines(ask, now = Date.now(), color = false) {
           : rule;
   const left = ask.expiresAt ? Math.max(0, Math.round((Date.parse(ask.expiresAt) - now) / 1000)) : null;
   const name = safe(ask.agent) || 'agent';
+  const via = ask.profile !== undefined ? ` (profile ${safe(ask.profile)})` : '';
   const head = color
-    ? paint(true, yellow, `⏸  ${bold}${name}${unbold} wants to ${verb} ${host}`)
-    : `⏸  ${name} wants to ${verb} ${host}`;
+    ? paint(true, yellow, `⏸  ${bold}${name}${unbold}${via} wants to ${verb} ${host}`)
+    : `⏸  ${name}${via} wants to ${verb} ${host}`;
   const lines = [
     head,
     `   ${paint(color, bold, 'Why:')}  ${why}`,

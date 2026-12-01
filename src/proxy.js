@@ -314,9 +314,10 @@ export function createProxy(opts) {
   }
 
   // Raw sockets: pre-HTTP (CONNECT line, oversized head, walled CONNECT, cert failure) and the
-  // upgrade / inner CONNECT refusals below. `url` is the target, for the proxy log only.
-  function denyRaw(sock, code, note, url) {
-    log({ ev: 'deny', agent: agentOf(sock), code, note, ...(url ? { url } : {}) });
+  // upgrade / inner CONNECT refusals below. `url` and `method` are the target and method the proxy
+  // saw, for the proxy log only.
+  function denyRaw(sock, code, note, url, method) {
+    log({ ev: 'deny', agent: agentOf(sock), code, note, ...(url ? { url } : {}), ...(method ? { method } : {}) });
     if (sock.destroyed) return;
     try { sock.end(`HTTP/1.1 ${code} ${note}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${note}\n`); }
     catch {}
@@ -1204,9 +1205,9 @@ export function createProxy(opts) {
   // listeners node would forward the upgrade as a GET, or close the socket with no reason.
   server.on('upgrade', (creq, sock) => {
     const t = creq.url || '';
-    denyRaw(sock, 403, 'denied: upgrade', targetUrl(creq)?.toString() ?? t);
+    denyRaw(sock, 403, 'denied: upgrade', targetUrl(creq)?.toString() ?? t, creq.method);
   });
-  server.on('connect', (creq, sock) => { denyRaw(sock, 403, 'denied: connect', creq.url || ''); });
+  server.on('connect', (creq, sock) => { denyRaw(sock, 403, 'denied: connect', creq.url || '', 'CONNECT'); });
 
   // Dispatch: one CONNECT line, or plain HTTP straight into the same server.
   function admit(sock, agent) {
@@ -1253,7 +1254,7 @@ export function createProxy(opts) {
     const [host, portStr] = String(target || '').split(':');
     const portNum = portStr ? parseInt(portStr, 10) : 443;
     if (!HOST_RE.test(host || '') || !Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
-      denyRaw(sock, 400, 'bad connect line');
+      denyRaw(sock, 400, 'bad connect line', target, 'CONNECT');
       return;
     }
     // Deny the tunnel itself: no cert is minted for a walled destination,
@@ -1263,13 +1264,13 @@ export function createProxy(opts) {
     const hd = hostDecision(host);
     if (hd.d === 'deny') {
       hostRefusal(agentOf(sock), hd);
-      denyRaw(sock, 403, /** @type {string} */ (hd.reason));
+      denyRaw(sock, 403, /** @type {string} */ (hd.reason), target, 'CONNECT');
       return;
     }
     if (hd.d === 'allow') {
       const verdict = await checkUpstream(host, gate, portNum);
       if (!verdict.ok) {
-        denyRaw(sock, 403, verdict.reason);
+        denyRaw(sock, 403, verdict.reason, target, 'CONNECT');
         return;
       }
     }

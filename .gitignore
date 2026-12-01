@@ -7,5 +7,6 @@ poc/m0/idle-*.log
 .claude/
 .litectx/
 .idea/
+.env
 docs/.docs-builder/
 examples/demo-gif/take/

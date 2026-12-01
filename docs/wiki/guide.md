@@ -21,7 +21,7 @@ Every request gets one letter:
 - **`w` reversible change:** only where an [rwxmap](https://github.com/hamr0/rwxmap) label for that API says the change can be undone.
 - **`x` can't be undone:** every other `POST`, `PUT`, `PATCH` and `DELETE` (send, pay, publish, push, delete). Any other method is denied.
 
-The mode (`--mode`, or `mode` in the config) picks which letters pass without asking:
+The mode (`--mode`, or `mode` in the config, or in a profile) picks which letters pass without asking:
 
 | Mode | `r` read | `w` reversible | `x` can't be undone |
 |---|---|---|---|
@@ -115,6 +115,7 @@ There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/
 | `floor` | none | your payment (`pay`) and send (`send`) domains; any write to them asks in every mode |
 | `hosts` | none | `allow` and `deny` lists of hosts (`registry.npmjs.org` or `*.github.com`); a host on neither list asks on first contact (`unknown`: `"ask"` or `"deny"`) |
 | `secrets` | none | keys the agent never holds |
+| `profiles` | none | named sets of `mode`, `hosts` and `secrets`; `sbx run --profile <name>` lays one over the top level |
 | `env` | none | `pass`: host variables let in by name; `set`: variables set inside |
 | `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
 | `heldBodyMaxMB` | 50 | the biggest body a held request may carry; a bigger one is denied |
@@ -192,6 +193,35 @@ This closes data sent to hosts you never chose, in `ask` and `auto`. It does not
 
 - `env.pass` refuses names that look like a secret (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`); put those under `secrets`.
 - To set a harmless variable whose name happens to match, such as `XKB_KEYMAP`, use `env.set`.
+
+### profiles
+
+Give each agent its own hosts and keys without a second config file. A profile is a name for a set of `mode`, `hosts` and `secrets`; `sbx run --profile <name>` picks one for that run. Without `--profile`, the top level applies exactly as before.
+
+```json
+{
+  "hosts": { "allow": ["registry.npmjs.org"], "deny": ["webhook.site"] },
+  "secrets": { "GITHUB_TOKEN": { "fromEnv": "REAL_GITHUB_TOKEN", "hosts": ["api.github.com"] } },
+  "profiles": {
+    "web": {
+      "hosts": { "allow": ["registry.npmjs.org", "*.example.com"] },
+      "secrets": { "SITE_KEY": { "fromEnv": "REAL_SITE_KEY", "hosts": ["api.example.com"] } }
+    },
+    "strict": { "mode": "ask", "hosts": { "allow": ["registry.npmjs.org"], "deny": ["*.example.com"], "unknown": "deny" } }
+  }
+}
+```
+
+`sbx run --profile web -- node agent.js` and `sbx run --name b --profile strict -- node other.js` can run side by side, each with its own rules.
+
+- `mode`: the profile's mode replaces the top level's. `--mode` on the command line beats both.
+- `hosts.allow` and `hosts.unknown`: the profile's value replaces the top level's when it sets one.
+- `hosts.deny`: the two lists are joined. A profile can add a denied host and can never remove one.
+- `secrets`: the profile's whole map replaces the top-level map. A secret you want in a profile goes in that profile; none of the top level's carry over.
+- The floor is shared. `floor` (and `env`, `labels` and the rest) are top-level only and apply to every profile.
+- Errors are loud. A profile with any other key, a bad value or a bad name (it follows the `--name` rule: lower case, digits and `-`) stops every `sbx run`, even one that picks a different profile. An unknown `--profile` exits 2, names the profile and lists the ones defined. It never falls back to the top level.
+- A `fromEnv` secret is checked only when the run uses it: a variable that is unset stops a run whose secrets include it.
+- The start line shows what the run uses (`profile web (mode auto)`), and an ask names the profile: a ` profile=web` tail on the plain line, a `profile` field with `--json`, and `(profile web)` in the terminal question. `sbx pending` from another terminal does not show it.
 
 ## Numbers
 

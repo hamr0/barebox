@@ -214,6 +214,24 @@ Need: spawn as many sandboxes as wanted; agents with the same goal share one pol
 - Safety: a profile can tighten, never loosen the floor; it cannot remove an inherited `hosts.deny` entry, and floor asks hold in every profile.
 - Order: its own module right after M14, with its own short interview (merge rules per key, unknown profile name, how `sbx pending` shows the profile) and POC.
 
+Interview (Dec 1, user): a profile is the top-level config plus its own changes.
+
+- Merge per key: `mode`, `hosts.allow`, `hosts.unknown` and `secrets` (the whole map) replace the top-level value when the profile sets them; `hosts.deny` is the union. The `--mode` flag beats the profile.
+- The start line and the ask line name the profile.
+- One profile per `sbx run`; two agents on one profile are two runs with the same `--profile`. Many profiles sharing one proxy is out (heavier design).
+- Out of scope: the library API (only `sbx` learns `--profile`), profile inheritance, a per-profile floor, a default-profile key.
+- Errors fail loudly (Dec 1, user): an unknown `--profile` name exits 2 and lists the defined ones, never falls back; the top level applies only when no `--profile` is given. A bad profile blocks every run, picked or not. A `fromEnv` secret must be set only if the run's effective secrets use it.
+- `sbx pending` from another terminal does not show the profile in this module (the ask file is written by the library, which does not know profiles); the run's own terminal does.
+- POC (module 0): two concurrent runs with different profiles each enforce only their own rules. Brief `docs/logs/m17-poc-brief.md`.
+
+POC result (Dec 1, scratchpad `m17poc/`): **GO.** Two real `sbx run --name a --profile web` and `--name b --profile strict` started together (asserted overlap, 2.5-3.5 s shared) each enforced only their own hosts, secrets and mode: the upstream saw `web-real` from a, `strict-real` from b, never the top-level secret, and each `gate.jsonl` held only its own requests. Orchestrator reruns in a real shell: patched 12/12 3x, 0 skipped; code at e039086 fails 11/12 (the one pass has no `profiles` key). Mutations, each red as expected: deny replaced instead of unioned (scenarios 1 and 3), secrets merged per name (1 and 7), profile mode beating `--mode` (4). Findings for the build:
+
+- The whole merge fits in `resolveConfig`; it is the only config reader on the run path (`src/cli.js:224`; `launcher.js` uses only `configPath`).
+- The `fromEnv` check moves from `loadConfig` to the effective secrets in `resolveConfig`; `test/config.test.mjs` cases that expect `loadConfig` to throw must move with it.
+- A bad profile blocks every run, picked or not (validated at load like every other key).
+- Mode shows on the start line only for `trust`; the build adds the profile name (and mode) to the start line and the ask line.
+- Tests with `--name` must leave `SBX_RUNTIME` unset and keep runtime paths under 107 bytes.
+
 ### M16 open question (Nov 10)
 
 Resolved Nov 29 (user): option (a). rwxlite reaches barebox through rwxmap as a pin bump like M8, whenever rwxmap ships it; option (b) is dropped because it breaks the runtime dependency rule. The text below is the Nov 10 record.

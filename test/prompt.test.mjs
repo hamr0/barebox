@@ -26,6 +26,13 @@ describe('questionLines', () => {
     ]);
   });
 
+  it('the head names the profile when the ask carries one, and only then', () => {
+    assert.equal(questionLines(ask({ profile: 'web' }))[0], '⏸  docs-bot (profile web) wants to SEND data to httpbin.org');
+    assert.equal(questionLines(ask())[0], '⏸  docs-bot wants to SEND data to httpbin.org');
+    assert.equal(questionLines(ask({ profile: 'web' }), Date.now(), true)[0],
+      '\x1b[33m⏸  \x1b[1mdocs-bot\x1b[22m (profile web) wants to SEND data to httpbin.org\x1b[0m');
+  });
+
   it('picks the verb by method', () => {
     assert.match(text(ask()), /wants to SEND data to httpbin.org/);
     assert.match(text(ask({ method: 'PUT' })), /wants to CHANGE data on httpbin.org/);
