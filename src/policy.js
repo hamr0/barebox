@@ -192,6 +192,8 @@ export async function gateFor({ agent, mode, auditPath, humanChannel, tools = TO
     // default word patterns scan the URL and method and would fire before rwx.
     content: { askPatterns: [], denyPatterns: [] },
     flags: FLAGS,
+    // barebox decides hosts itself (hosts lists, the wall); bareguard's net check stays open.
+    net: { allowDomains: ['*'], denyPrivateIps: false },
     humanChannel,
   });
   await gate.init();
