@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.16.1] - 2026-12-01
+
+### Changed
+
+- bareguard pin 0.38.0 to 0.40.0. bareguard now closes its defaults: an unset `net.allowDomains` asks or denies, and `denyPrivateIps` is on by default (which also denies `localhost.`, `*.localhost` and a trailing dot). barebox already decides hosts itself (the `hosts` lists, then the wall's check of every resolved IP after DNS, which is stricter), so each agent's gate sets `net { allowDomains: ['*'], denyPrivateIps: false }` and nothing changes for you.
+- `denyPrivateIps` stays off in the gate because bareguard's check would otherwise refuse a `localLlm` host such as `localhost:11434` before the wall's local-model exception applies.
+
 ## [0.16.0] - 2026-12-01
 
 ### Added
