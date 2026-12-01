@@ -34,7 +34,7 @@
 
 ```
 npm install -g barebox
-sbx run -- claude                      # auto mode: reads and model calls pass, sends ask
+sbx run -- claude -p "your task"       # auto mode: reads pass, sends ask (the agent gets no terminal, so -p)
 sbx run --mode ask --overlay -- node agent.js
 sbx diff && sbx commit                 # keep the file changes, or: sbx rollback
 ```
