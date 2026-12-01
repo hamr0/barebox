@@ -475,3 +475,54 @@ describe('color', () => {
     assert.ok(!chunks.join('').includes('\x1b[31mevil'));
   });
 });
+
+describe('first-contact host ask (M14)', () => {
+  const newHost = (o = {}) => ask({ rule: 'flags.newHost', letter: 'r', method: 'GET', url: 'https://new.example.com/p?a=1', ...o });
+
+  it('reads as a host new in this run, with host, method and URL', () => {
+    const t = text(newHost());
+    assert.match(t, /wants to make a GET request to new\.example\.com/);
+    assert.match(t, /Why: {2}a host new in this run \(allow means for this run only\)/);
+    assert.match(t, /URL: {2}GET https:\/\/new\.example\.com\/p\?a=1/);
+  });
+
+  it('cuts a 1000-character query to 200 and shows the full length', () => {
+    const url = `https://new.example.com/p?d=${'a'.repeat(1000)}`;
+    const t = text(newHost({ url }));
+    const line = t.split('\n').find((l) => l.includes('URL:'));
+    const after = url.slice('https://'.length); // the 200-character budget starts after the scheme
+    assert.ok(line.includes(`https://${after.slice(0, 200)}… (${url.length} chars)`), line);
+    assert.ok(!line.includes(after.slice(0, 201)), 'cut at 200 characters after the scheme');
+    // Other asks keep the full URL.
+    assert.ok(text(ask({ url })).includes(url));
+  });
+
+  it('masks a card number in the path or query, also one the 200-character cut would split', () => {
+    const t = text(newHost({ url: 'https://new.example.com/p?card=4111111111111111&x=1' }));
+    assert.ok(!t.includes('4111111111111111'), t);
+    assert.match(t, /card=\*{12}1111&x=1/);
+    const split = `https://new.example.com/${'a'.repeat(190)}?c=4111111111111111`;
+    const line = text(newHost({ url: split })).split('\n').find((l) => l.includes('URL:'));
+    assert.ok(!/4111|\d{5}/.test(line.replace(/\(\d+ chars\)/, '')), line);
+  });
+
+  it('masks and cuts userinfo too: a card number and a 3000-character password', () => {
+    const url = `http://4111111111111111:${'A'.repeat(3000)}@new.test/x`;
+    const u = promptMod.askUrl(newHost({ url }));
+    assert.ok(!/\d{13}/.test(u), u);
+    assert.ok(u.length <= 'http://'.length + 200 + ` … (${url.length} chars)`.length, `length ${u.length}`);
+    assert.match(u, new RegExp(`… \\(${url.length} chars\\)$`));
+  });
+
+  it('neutralises an escape sequence in the URL', () => {
+    const t = text(newHost({ url: 'https://new.example.com/\x1b[31mred\x1b]0;title\x07x' }));
+    assert.ok(!t.includes('\x1b'), JSON.stringify(t));
+    assert.ok(!t.includes('\x07'));
+  });
+
+  it('askUrl is what the one-line ask and sbx pending print', () => {
+    const url = `https://new.example.com/?d=${'b'.repeat(500)}`;
+    assert.match(promptMod.askUrl(newHost({ url })), /… \(\d+ chars\)$/);
+    assert.equal(promptMod.askUrl(ask({ url })), url);
+  });
+});

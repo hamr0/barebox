@@ -250,8 +250,8 @@ export function normalizeDecision(input, { approveAlias = false } = {}) {
  * @param {number} [opts.pollMs] answer poll interval in ms for the default file checkpoint (default 250, PRD Q9)
  * @param {OnEvent|null} [opts.onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon
  * @param {(entry: object) => void} opts.onApprove forward the parked request upstream
- * @param {(entry: object, reason: string, answered: boolean) => void} opts.onDeny refuse the parked request; `answered`: a person's answer or the hold timeout ended it (not a cancel, a close or a channel failure)
- * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string, answered?: boolean) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, wait: (agent: string) => (() => void)|null, pending: () => HeldRequest[], close: () => void }} queue handle
+ * @param {(entry: object, reason: string, answered: boolean, timedOut: boolean) => void} opts.onDeny refuse the parked request; `answered`: a person's answer or the hold timeout ended it (not a cancel, a close or a channel failure); `timedOut`: the hold timeout ended it (so `answered && !timedOut` is a person's answer)
+ * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, wait: (agent: string) => (() => void)|null, pending: () => HeldRequest[], close: () => void }} queue handle
  */
 export function createHolds({ log, timeoutMs = 120000,
   maxBody = DEFAULT_HOLD_MAX_BODY, runtime = null, onAsk = null, pollMs = DEFAULT_POLL_MS,
@@ -325,7 +325,7 @@ export function createHolds({ log, timeoutMs = 120000,
   const slots = new Map();
   /** Requests waiting behind another request's open model-key ask, by agent. @type {Map<string, number>} */
   const waits = new Map();
-  /** Internal reserve state by returned handle identity. @type {WeakMap<object, { agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }>} */
+  /** Internal reserve state by returned handle identity. @type {WeakMap<object, { agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }>} */
   const handleState = new WeakMap();
 
   /**
@@ -353,7 +353,7 @@ export function createHolds({ log, timeoutMs = 120000,
         if (!s.holder && s.line.length === 0) slots.delete(agent);
       }
     }
-    st.onExpire(reason, true);
+    st.onExpire(reason, true, true);
   }
 
   /**
@@ -430,7 +430,7 @@ export function createHolds({ log, timeoutMs = 120000,
     try { fs.unlinkSync(paths.heldFile(id)); } catch {}
   }
 
-  function settle(id, approved, reason, answered = false) {
+  function settle(id, approved, reason, answered = false, timedOut = false) {
     const h = queue.get(id);
     if (!h) return `unknown ${id}`;
     queue.delete(id);
@@ -444,7 +444,7 @@ export function createHolds({ log, timeoutMs = 120000,
     } else {
       dropBody(id);
       log({ ev: 'decide', id, agent: h.agent, decision, reason });
-      onDeny(h, reason, answered);
+      onDeny(h, reason, answered, timedOut);
     }
     onEvent?.({ type: 'decided', id, decision, reason: reason || undefined });
     return approved ? `approved ${id}` : `denied ${id}`;
@@ -565,7 +565,7 @@ export function createHolds({ log, timeoutMs = 120000,
         id, agent, method, url, preview, bodyBytes, effect, floor, keyLast4, modelKey, sock, note, letter, finish, t0,
         slot: null,
         timer: ms === null ? null
-          : setTimeout(() => settle(id, false, 'hold timeout', true), Math.max(0, ms - (Date.now() - t0))),
+          : setTimeout(() => settle(id, false, 'hold timeout', true, true), Math.max(0, ms - (Date.now() - t0))),
       };
       // Unref: a parked `never` hold must not keep the process alive by itself.
       if (entry.timer?.unref) entry.timer.unref();
@@ -586,7 +586,7 @@ export function createHolds({ log, timeoutMs = 120000,
     /**
      * Ask for this agent's hold slot before reading a held request's body.
      * @param {string} agent
-     * @param {{ onReady: () => void, onExpire: (reason: string, answered?: boolean) => void }} cbs
+     * @param {{ onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void }} cbs
      * The handle's `id` is the id its hold will have (empty when `full`), so
      * the body file can be named before the hold parks.
      * @returns {{ state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }}
@@ -597,7 +597,7 @@ export function createHolds({ log, timeoutMs = 120000,
       // receives that same object as `slot`, so holder comparisons use it.
       // The one deadline timer lives here, armed below for 'now' and
       // 'queued' alike; expiry runs through `expireReservation` only.
-      /** @type {{ agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }} */
+      /** @type {{ agent: string, onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void, timer: ReturnType<typeof setTimeout>|null, consumed: boolean, done: boolean, id: string }} */
       const st = { agent, onReady, onExpire, timer: null, consumed: false, done: false, id: '' };
       const s0 = slots.get(agent);
       /** @type {'now'|'queued'|'full'} */
@@ -655,7 +655,7 @@ export function createHolds({ log, timeoutMs = 120000,
       removeAskFile(id);
       dropBody(id);
       log({ ev: 'hold-abandoned', id, agent: h.agent, method: h.method, url: h.url });
-      onDeny(h, 'client gone', false);
+      onDeny(h, 'client gone', false, false);
       onEvent?.({ type: 'decided', id, decision: 'deny', reason: 'client gone' });
     },
 

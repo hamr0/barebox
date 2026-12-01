@@ -28,6 +28,22 @@ describe('config file', () => {
     return { XDG_CONFIG_HOME: dir, file };
   }
 
+  it('hosts (M14): a valid key loads; each bad shape is an error naming the path', () => {
+    const ok = xdg('{"hosts":{"allow":["registry.npmjs.org","*.github.com"],"deny":["webhook.site"],"unknown":"deny"}}');
+    assert.deepEqual(loadConfig({ XDG_CONFIG_HOME: ok.XDG_CONFIG_HOME }).hosts,
+      { allow: ['registry.npmjs.org', '*.github.com'], deny: ['webhook.site'], unknown: 'deny' });
+    const bad = (hosts, re) => {
+      const { XDG_CONFIG_HOME } = xdg(JSON.stringify({ hosts }));
+      assert.throws(() => loadConfig({ XDG_CONFIG_HOME }), re);
+    };
+    bad({ allow: ['ok.com', 'Example.COM'] }, /hosts\.allow\[1\]/);
+    bad({ deny: ['a.*.com'] }, /hosts\.deny\[0\]/);
+    bad({ allw: [] }, /unknown field "allw"/);
+    bad({ unknown: 'maybe' }, /hosts\.unknown must be "ask" or "deny"/);
+    bad({ allow: 'a.com' }, /hosts\.allow must be an array/);
+    bad(['a.com'], /key "hosts" must be an object/);
+  });
+
   it('the path is XDG_CONFIG_HOME, else $HOME/.config', () => {
     assert.equal(configPath({ XDG_CONFIG_HOME: '/x' }), '/x/barebox/config.json');
     assert.equal(configPath({ HOME: '/h' }), '/h/.config/barebox/config.json');

@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.15.0] - 2026-12-01
+
+### Added
+
+- `hosts` config key (`allow`, `deny`, `unknown`): a `deny` host is refused in every mode before any DNS lookup; an `allow` host never gets the first-contact question; any other host asks once on first contact in `ask` and `auto` (allow for this run, or deny) and passes in `trust`. With no terminal (CI, `--json`, piped) `sbx run` refuses such a host at once with `403 denied: host not in hosts.allow`. Answers last for the run only: nothing is stored, and a typed deny is kept while a hold-timeout deny is not. `sbx run` prints a `hosts:` summary line at the start and, at the end, the hosts you allowed (to paste into `hosts.allow`) and the hosts refused; `--json` gives one `hosts` event. The question shows the host, the method and the URL (userinfo and card numbers masked) cut to 200 characters with the full length. Model endpoint hosts, hosts bound to a secret and `localLlm` hosts are exempt. When a first-contact question ends by the hold timeout, every request waiting on that host is denied at once (`403 denied: hold timeout`) and nothing is remembered, so the next request asks again. `run({ hosts })` and `createProxy({ hosts })` take the same shape; `run()` returns `hosts: { allowed, refused }`.
+
+### Changed
+
+- `run()` now asks on first contact with a new host by default (`hosts.unknown` ask); `createProxy` still lets every host pass unless you pass `hosts`.
+
+### Security
+
+- The first request to a host you never chose no longer leaves unasked in `ask` and `auto`, and its name is not resolved before the decision (a tunnel to it opens with no DNS and asks on its first request). Data sent to a host you allowed, and every host in `trust`, is still unchecked.
+- Every refused request's audit `deny` line names its method and URL, refusals before the gate included (a bad target, a host deny, the wall, a hold timeout, a full hold queue). In barebox's own audit lines the URL has userinfo masked whole and card numbers masked to their last 4 digits. bareguard's gate decision lines still keep the URL as sent.
+
 ## [0.14.0] - 2026-11-30
 
 ### Security

@@ -18,19 +18,34 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureCA, certFor, HOST_RE } from './certs.js';
-import { createCardScanner } from './cardscan.js';
+import { createCardScanner, maskCards } from './cardscan.js';
 import { ASK_BODY_LIMIT, DEFAULT_HOLD_MAX_BODY, bodyPreview, createHolds } from './holds.js';
 import { viewBody } from './bodyview.js';
 import { claimRuntime, ensurePrivateDir, runtimePaths } from './runtime.js';
-import { paymentPath, toolFor, buildTools, modelTools, modelList, emptyMatcher } from './policy.js';
+import { paymentPath, toolFor, buildTools, modelTools, modelList, emptyMatcher, MODEL_HOSTS } from './policy.js';
 import { checkUpstream } from './wall.js';
-import { floorList } from './lists.js';
+import { floorList, stripDot } from './lists.js';
 import { findEffect } from './effect.js';
 import { findPlaceholders, urlPlaceholders, applySecrets } from './secrets.js';
-import { Gate } from 'bareguard';
+import { Gate, hostMatcher } from 'bareguard';
 
 const AGENT = Symbol('agent');
 const SECURE = Symbol('secure');
+
+/** The URL a proxied request targets (absolute-form, else built from Host), or null when it has none. @param {import('node:http').IncomingMessage} creq */
+function targetUrl(creq) {
+  const target = creq.url || '';
+  try {
+    if (/^https?:\/\//i.test(target)) return new URL(target);
+    const host = creq.headers.host;
+    if (!host) return null;
+    return new URL(`${/** @type {any} */ (creq.socket)[SECURE] === true ? 'https' : 'http'}://${host}${target}`);
+  } catch { return null; }
+}
+/** The url as the audit may show it: userinfo whole to `***`, then card numbers masked (a string with no scheme gets the card mask only). @param {string} url */
+function maskUrl(url) {
+  return maskCards(url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i, '$1***@'));
+}
 const IP_RE = /^\d+\.\d+\.\d+\.\d+$/;
 // Hop-by-hop headers must not be forwarded: node's HTTP stack re-frames.
 const HOP_REQ = new Set(['proxy-connection', 'proxy-authorization']);
@@ -60,6 +75,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  * @property {{ matcher: { match: (method: string, url: string) => { key: string, source: string } }, tools: Record<string, any> }} [labels] the loaded label files (see `loadLabels`); omitted means no labels, only the built-in model endpoints
  * @property {string[]} [allowLocal] exact `host:port` pairs (the `localLlm` setting) that may pass the wall's private/loopback check; any other local destination is still denied
  * @property {{ pay?: string[], send?: string[] }} [floor] the config `floor` key (M11): a write to a listed host or `*.domain`, or a request matching a listed `"METHOD host/path"`, asks in every mode (the gate flag `floor`); the question shows the recipient, amount and currency found in the body. Omitted means no floor lists.
+ * @property {{ allow?: string[], deny?: string[], unknown?: 'ask' | 'deny' | 'allow' }} [hosts] M14: `deny` hosts (exact or `*.domain`) are refused before DNS in every mode; `allow` hosts never get the first-contact ask; any other host follows `unknown`: `'ask'` asks once per host (allow for this run, or deny), `'deny'` refuses it at once, `'allow'` (the default here) lets it through. Model endpoint hosts, each secret's hosts and the `allowLocal` hosts are never asked. Needs `gateFor` for `'ask'`; without it `'ask'` refuses.
  * @property {HoldOptions} [hold] hold queue config (deadline, caps, ask seam)
  * @property {number} [upstreamTimeoutMs] give up on an upstream response after this (default 120000)
  * @property {object} [unsafeTestOnly] TEST-ONLY escape hatch: everything under
@@ -71,7 +87,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  *   DNS stub: replaces the wall's resolver so rebinding is testable. Production omits it.
  * @property {import('./secrets.js').Secret[]} [secrets] the loaded secrets (`loadSecrets`): a request carrying a secret's placeholder in a header gets the real value there only after the gate allowed it and only for a bound host; for any other host it is refused `403 denied: secret.host`. The value never reaches the audit file, an ask or an error body.
  * @property {number} [clientIdleMs] kill a client tunnel idle this long; never fires mid-request (default 60000)
- * @property {(entry: Record<string, unknown>) => Record<string, unknown>} [redact] log redaction hook, applied after built-in secret scrubbing; its result becomes the `meta` of an `annotate` line (default: identity)
+ * @property {(entry: Record<string, unknown>) => Record<string, unknown>} [redact] log redaction hook, applied after built-in secret scrubbing; its result becomes the `meta` of an `annotate` line, and the `url` it sees already has userinfo and card numbers masked (default: identity)
  */
 
 /**
@@ -116,7 +132,7 @@ const HOP_RESP = new Set(['connection', 'keep-alive', 'proxy-authenticate',
  */
 
 /**
- * Start the front-door proxy. Every request is audited with its method and URL, and a request with a body also with its byte count and SHA-256 (never headers or body text); bytes go upstream untouched. Requests the hold rule
+ * Start the front-door proxy. Every request is audited with its method and URL, and a request with a body also with its byte count and SHA-256 (never headers or body text); barebox's own audit lines mask userinfo and card numbers in the URL, the gate's decision lines keep it as sent; bytes go upstream untouched. Requests the hold rule
  * flags park for a human decision instead of forwarding.
  *
  * @param {ProxyOptions} opts
@@ -134,7 +150,7 @@ export function createProxy(opts) {
     upstreamCa = null, hold = null, gateFor = null, allowLocal = [], floor = null, labels = null,
     upstreamTimeoutMs = 120000, clientIdleMs = 60000,
     unsafeTestOnly = null, secrets = [],
-    redact = (e) => e } = opts ?? {};
+    redact = (e) => e, hosts = {} } = opts ?? {};
   const { allowLoopback = false, resolveUpstream = null } = unsafeTestOnly ?? {};
   const gate = {
     allowLoopback, resolveUpstream: resolveUpstream ?? undefined,
@@ -150,6 +166,13 @@ export function createProxy(opts) {
   const builtinModels = modelTools(labels?.tools, []);
   const modelEndpoints = modelList([...allowLocal]);
   const floors = floorList(floor ?? {});
+  const hostDeny = hosts.deny?.length ? hostMatcher(hosts.deny) : null;
+  const hostAllow = hosts.allow?.length ? hostMatcher(hosts.allow) : null;
+  const hostUnknown = hosts.unknown ?? 'allow';
+  if (!['ask', 'deny', 'allow'].includes(hostUnknown)) throw new Error(`createProxy: hosts.unknown must be ask|deny|allow, got ${JSON.stringify(hostUnknown)}`);
+  // Never a first-contact ask (M14): the model endpoints, each secret's hosts and the local model servers.
+  const hostExempt = new Set([...MODEL_HOSTS, ...secrets.flatMap((x) => x.hosts.map((h) => h.toLowerCase())),
+    ...allowLocal.map((e) => String(e).toLowerCase().replace(/:\d+$/, ''))]);
   if (!logFile) throw new Error('createProxy: logFile is required');
   if (typeof runtime !== 'string' || !runtime) throw new Error('createProxy: runtime is required');
   // One live proxy per runtime, enforced here: claimed before the hold
@@ -226,8 +249,10 @@ export function createProxy(opts) {
     meta['reason'] = cut(meta['reason'], 200);
     return meta;
   };
-  /** @param {Record<string, unknown>} o */
-  async function writeLog(o) {
+  /** @param {Record<string, unknown>} o0 */
+  async function writeLog(o0) {
+    // One writer of the masked url: `where` and `meta` both read `o`.
+    const o = typeof o0['url'] === 'string' ? { ...o0, url: maskUrl(o0['url']) } : o0;
     const agent = typeof o['agent'] === 'string' ? o['agent'] : null;
     // Never build a gate from here: a built one, else the sbx gate.
     const entry = agent ? gates.get(agent) : undefined;
@@ -277,7 +302,9 @@ export function createProxy(opts) {
   // The one writer of a proxied HTTP error: logs it, answers it.
   function denyRes(cres, code, note) {
     const sock = cres.socket;
-    log({ ev: 'deny', agent: agentOf(sock), code, note });
+    const req = cres.req;
+    const url = req ? (targetUrl(req)?.toString() ?? req.url) : undefined;
+    log({ ev: 'deny', agent: agentOf(sock), code, note, ...(req?.method ? { method: req.method } : {}), ...(url ? { url } : {}) });
     try {
       if (!cres.headersSent && !sock.destroyed) {
         cres.writeHead(code, { 'content-type': 'text/plain', connection: 'close' });
@@ -444,7 +471,7 @@ export function createProxy(opts) {
       // A parked request's pending ask ends here: handleRequest, awaiting
       // its gate, then forwards or refuses.
       onApprove: (h) => h.finish({ decision: 'allow' }),
-      onDeny: (h, reason, answered) => h.finish({ decision: 'deny', reason, answered }),
+      onDeny: (h, reason, answered, timedOut) => h.finish({ decision: 'deny', reason, answered, timedOut }),
     }) : null;
   } catch (e) {
     releaseClaim();
@@ -499,6 +526,82 @@ export function createProxy(opts) {
    * @type {Map<string, Promise<'allow'|'deny'|'none'>>}
    */
   const keyAsks = new Map();
+
+  /**
+   * M14: what a person decided about each host in this run, shared by every agent of the proxy.
+   * `rememberHost` is the one writer; the Map is gone with the proxy.
+   *
+   * @type {Map<string, 'allow'|'deny'>}
+   */
+  const runHosts = new Map();
+  /** @param {string} host @param {'allow'|'deny'} d */
+  const rememberHost = (host, d) => { runHosts.set(host, d); };
+  /** Hosts refused by `unknown: 'deny'` this run. @type {Set<string>} */
+  const refusedHosts = new Set();
+  /**
+   * M14: one open ask per unknown host; parallel requests wait on it instead of asking again. It settles with
+   * the leader's outcome: `'timeout'` (the hold timeout) denies the waiters at once, as M12's `settleKey`;
+   * any other value sends a waiter back to `hostDecision`.
+   *
+   * @type {Map<string, Promise<'allow'|'deny'|'timeout'|'none'>>}
+   */
+  const hostAsks = new Map();
+
+  /**
+   * M14: the one host decision, on the name alone (before any DNS). In order: the deny list, a
+   * person's earlier deny, the allow list / a person's earlier allow / an exempt host, then `unknown`.
+   * A host the matchers cannot check is refused (fail closed).
+   *
+   * @param {string} rawHost a request or CONNECT host name
+   * @returns {{ d: 'allow'|'deny'|'unknown', host: string, reason?: string, entry?: string }}
+   */
+  function hostDecision(rawHost) {
+    const host = stripDot(rawHost.toLowerCase());
+    try {
+      const entry = hostDeny?.match(host);
+      if (entry) return { d: 'deny', host, reason: 'denied: host', entry };
+      if (runHosts.get(host) === 'deny') return { d: 'deny', host, reason: 'denied: host' };
+      if (runHosts.get(host) === 'allow' || hostExempt.has(host) || hostAllow?.match(host)) return { d: 'allow', host };
+    } catch {
+      return { d: 'deny', host, reason: 'denied: host not checkable' };
+    }
+    if (hostUnknown === 'allow') return { d: 'allow', host };
+    if (hostUnknown === 'ask' && gateFor) return { d: 'unknown', host };
+    return { d: 'deny', host, reason: 'denied: host not in hosts.allow' };
+  }
+
+  /** M14: the audit line and run report for a host refused with no gate call. @param {string} agent @param {{ host: string, reason?: string, entry?: string }} hd */
+  function hostRefusal(agent, hd) {
+    if (hd.reason === 'denied: host not in hosts.allow') refusedHosts.add(hd.host);
+    log({ ev: 'host', agent, host: hd.host, decision: 'deny', reason: hd.reason, ...(hd.entry ? { entry: hd.entry } : {}) });
+  }
+
+  /**
+   * M14: the first request to a host nobody decided yet asks the person (the `newHost` flag on a
+   * `net.host` action, run on this agent's own gate). The body stays unread. A person's answer is
+   * remembered for the run; a hold timeout, a cancel, a close or a failure is not.
+   *
+   * @param {import('node:http').ServerResponse} cres @param {string} agent @param {string} method @param {string} urlStr @param {string} host
+   * @param {import('node:http').IncomingMessage} creq
+   * @returns {Promise<{ outcome: string, reason?: string|null, rule?: string, asked: boolean, status: number|null, timedOut: boolean }>}
+   */
+  async function askHost(creq, cres, agent, method, urlStr, host) {
+    const rid = `r${++ridN}`;
+    /** @type {RequestCtx} */
+    const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee: makeTee(),
+      hasBody: false, chunks: [], over: false, freeWork: () => {}, asked: false, status: null, heldId: null,
+      endAsk: null, decodedHead: null, effect: null, keyLast4: '', modelKey: '', askRule: null, answered: false, timedOut: false };
+    inflightCtx.set(rid, ctx);
+    try {
+      const g = await gateOf(agent);
+      const d = await decideAction(g, { type: 'net', tool: 'net.host', url: urlStr, method, agent, rid, newHost: true });
+      if (d.outcome === 'allow') rememberHost(host, 'allow');
+      else if (ctx.asked && ctx.answered && !ctx.timedOut) rememberHost(host, 'deny');
+      return { ...d, asked: ctx.asked, status: ctx.status, timedOut: ctx.timedOut };
+    } finally {
+      inflightCtx.delete(rid);
+    }
+  }
 
   /**
    * The model key of a header: `x-api-key`, or `Authorization` without a leading `Bearer `.
@@ -564,6 +667,7 @@ export function createProxy(opts) {
    * @property {string} keyLast4 last 4 characters of a model key that is not this run's ('' when none): shown in the ask, never the key
    * @property {string|null} askRule the rule the human channel was asked about (null: not asked)
    * @property {boolean} answered a person's answer or the hold timeout ended the ask (set by the hold's `finish`); false for a cancel, a close or a failure
+   * @property {boolean} timedOut the hold timeout ended the ask (so `answered && !timedOut` is a person's answer)
    * @property {import('./effect.js').Effect|null} effect the recipient/amount/currency fields found in the body of a floor request (ask file only, never the audit); null when there is none
    */
 
@@ -603,20 +707,21 @@ export function createProxy(opts) {
       let dead = false;
       /** @type {import('node:fs').WriteStream|null} */
       let ws = null;
-      /** @param {{ decision: 'allow' | 'deny', reason?: string, answered?: boolean }} d */
+      /** @param {{ decision: 'allow' | 'deny', reason?: string, answered?: boolean, timedOut?: boolean }} d */
       const finish = (d) => {
         if (settled) return;
         settled = true;
         ctx.endAsk = null;
-        const { answered, ...rest } = d; // the one place `answered` is set: present only when true
+        const { answered, timedOut, ...rest } = d; // the one place `answered` and `timedOut` are set: present only when true
         ctx.answered = answered === true;
+        ctx.timedOut = timedOut === true;
         resolve(ctx.answered ? d : rest);
       };
-      /** @param {string} reason @param {number} [status] @param {boolean} [answered] the hold timeout ended it */
-      const refuse = (reason, status, answered) => {
+      /** @param {string} reason @param {number} [status] @param {boolean} [answered] the hold timeout ended it @param {boolean} [timedOut] */
+      const refuse = (reason, status, answered, timedOut) => {
         if (settled) return; // a late failure must not rewrite the settled deny's status
         if (status) ctx.status = status;
-        finish({ decision: 'deny', reason, answered });
+        finish({ decision: 'deny', reason, answered, timedOut });
       };
       const abort = () => {
         if (dead) return;
@@ -635,7 +740,7 @@ export function createProxy(opts) {
       if (!sock || sock.destroyed) { refuse('client gone'); return; }
       const slot = queue.reserve(agent, {
         onReady: () => stream(),
-        onExpire: (why, answered) => { abort(); refuse(why, undefined, answered); },
+        onExpire: (why, answered, timedOut) => { abort(); refuse(why, undefined, answered, timedOut); },
       });
       if (slot.state === 'full') { ctx.freeWork(); refuse('hold queue full', 429); return; }
       ctx.endAsk = (why) => fail(why);
@@ -720,26 +825,11 @@ export function createProxy(opts) {
   async function handleRequest(creq, cres) {
     const sock = creq.socket;
     const agent = agentOf(sock);
-    const secure = sock[SECURE] === true;
-    const target = creq.url || '';
-    let url;
-    try {
-      if (/^https?:\/\//i.test(target)) url = new URL(target);
-      else {
-        const host = creq.headers.host;
-        if (!host) throw new Error('no host');
-        url = new URL(`${secure ? 'https' : 'http'}://${host}${target}`);
-      }
-    } catch { denyRes(cres, 400, 'bad request target'); return; }
+    const url = targetUrl(creq);
+    if (!url) { denyRes(cres, 400, 'bad request target'); return; }
     const method = creq.method;
     if (!method) { denyRes(cres, 400, 'bad request method'); return; }
     const urlStr = url.toString();
-    const verdict = await checkUpstream(url.hostname, gate, portOf(url));
-    if (!verdict.ok) {
-      try { creq.resume(); } catch {}
-      denyRes(cres, 403, verdict.reason);
-      return;
-    }
     // The request's one id: the audit lines of its secret swap, its body and
     // its gate decision all carry it.
     const rid = `r${++ridN}`;
@@ -772,6 +862,69 @@ export function createProxy(opts) {
       denyRes(cres, 403, 'denied: secret.url');
       return;
     }
+    // The secret refusals above need only the host name. Pause before the host decision and the
+    // wall: neither may lose body bytes while they wait.
+    creq.pause();
+    // M14: the host decision comes before any DNS (`checkUpstream`).
+    let hd = hostDecision(url.hostname);
+    while (hd.d === 'unknown') {
+      const open = hostAsks.get(hd.host);
+      if (open) {
+        // Wait for the open ask on this host; hold a place among the agent's waiters while we do.
+        const release = holds ? holds.wait(agent) : () => {};
+        if (!release) {
+          discard(creq);
+          denyRes(cres, 429, 'denied: hold queue full');
+          return;
+        }
+        /** @type {() => void} */
+        let onGone = () => {};
+        const gone = new Promise((r) => { onGone = () => r('gone'); cres.once('close', onGone); });
+        const r = await Promise.race([open, gone]);
+        cres.off('close', onGone);
+        release();
+        if (r === 'gone') { discard(creq); return; }
+        if (r === 'timeout') {
+          // The hold timeout denies every waiter at once; nothing is remembered, so the next new request asks again.
+          discard(creq);
+          denyRes(cres, 403, 'denied: hold timeout');
+          return;
+        }
+        hd = hostDecision(url.hostname);
+        continue;
+      }
+      /** @type {(r: 'allow'|'deny'|'timeout'|'none') => void} */
+      let endAsk = () => {};
+      hostAsks.set(hd.host, new Promise((r) => { endAsk = r; }));
+      let d;
+      let settled = /** @type {'allow'|'deny'|'timeout'|'none'} */ ('none');
+      try {
+        d = await askHost(creq, cres, agent, method, urlStr, hd.host);
+        // A person's answer is remembered, so the waiters re-decide; the hold timeout denies them. A cancel or a close settles 'deny' without remembering, and a failure leaves 'none'; either way the waiters re-decide, find the host still unknown, and the next one asks.
+        settled = d.timedOut ? 'timeout' : d.outcome === 'allow' ? 'allow' : 'deny';
+      } finally {
+        hostAsks.delete(hd.host);
+        endAsk(settled);
+      }
+      if (d.outcome !== 'allow') {
+        discard(creq);
+        denyRes(cres, d.status ?? 403, d.asked ? `denied: ${d.reason ?? 'denied'}` : `denied: ${d.rule ?? 'gate'}${d.reason ? `: ${d.reason}` : ''}`);
+        return;
+      }
+      hd = hostDecision(url.hostname);
+    }
+    if (hd.d === 'deny') {
+      hostRefusal(agent, hd);
+      discard(creq);
+      denyRes(cres, 403, /** @type {string} */ (hd.reason));
+      return;
+    }
+    const verdict = await checkUpstream(url.hostname, gate, portOf(url));
+    if (!verdict.ok) {
+      try { creq.resume(); } catch {}
+      denyRes(cres, 403, verdict.reason);
+      return;
+    }
     /** The headers to forward: the real values in, one audit line per swap. @param {Record<string, string | string[] | undefined>} headers */
     const withSecrets = (headers) => {
       if (!found.length) return headers;
@@ -785,7 +938,6 @@ export function createProxy(opts) {
     // flowing mode and starve whoever reads it next. The tee sees every body
     // byte once, whatever path reads it, and feeds the ask (a masked
     // 4 KB preview) and the audit's `body` fact (byte count and SHA-256).
-    creq.pause();
     const tee = makeTee();
     creq.on('data', (c) => tee.push(c));
     // `end` fires once the whole body was read, whichever path read it (also
@@ -870,7 +1022,7 @@ export function createProxy(opts) {
       /** @type {RequestCtx} */
       const ctx = { agent, method, url: urlStr, headers: { ...creq.headers }, creq, cres, tee,
         hasBody, chunks: [], over: false, freeWork, asked: false, status: null, heldId: null,
-        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', modelKey: unknownKey ? (unknownKey.hash ? 'other' : 'none') : '', askRule: null, answered: false };
+        endAsk: null, decodedHead: null, effect: null, keyLast4: unknownKey?.last4 ?? '', modelKey: unknownKey ? (unknownKey.hash ? 'other' : 'none') : '', askRule: null, answered: false, timedOut: false };
       let cardLike = false;
       if (hasBody) {
         if (await readWorkBody(ctx)) return;
@@ -1052,8 +1204,7 @@ export function createProxy(opts) {
   // listeners node would forward the upgrade as a GET, or close the socket with no reason.
   server.on('upgrade', (creq, sock) => {
     const t = creq.url || '';
-    const host = creq.headers.host ?? '';
-    denyRaw(sock, 403, 'denied: upgrade', /^https?:\/\//i.test(t) ? t : `${sock[SECURE] === true ? 'https' : 'http'}://${host}${t}`);
+    denyRaw(sock, 403, 'denied: upgrade', targetUrl(creq)?.toString() ?? t);
   });
   server.on('connect', (creq, sock) => { denyRaw(sock, 403, 'denied: connect', creq.url || ''); });
 
@@ -1107,10 +1258,20 @@ export function createProxy(opts) {
     }
     // Deny the tunnel itself: no cert is minted for a walled destination,
     // and the inner request is checked again on arrival anyway.
-    const verdict = await checkUpstream(host, gate, portNum);
-    if (!verdict.ok) {
-      denyRaw(sock, 403, verdict.reason);
+    // M14: the host decision first. A host nobody decided opens its tunnel with no DNS: the first
+    // request inside it asks (`handleRequest`), and `forward` resolves only after the allow.
+    const hd = hostDecision(host);
+    if (hd.d === 'deny') {
+      hostRefusal(agentOf(sock), hd);
+      denyRaw(sock, 403, /** @type {string} */ (hd.reason));
       return;
+    }
+    if (hd.d === 'allow') {
+      const verdict = await checkUpstream(host, gate, portNum);
+      if (!verdict.ok) {
+        denyRaw(sock, 403, verdict.reason);
+        return;
+      }
     }
     if (closed || sock.destroyed) return;
     try { sock.write('HTTP/1.1 200 Connection established\r\n\r\n'); }
@@ -1279,6 +1440,8 @@ export function createProxy(opts) {
     addAgent,
     removeAgent,
     pending: () => (holds ? holds.pending() : []),
+    /** M14: hosts a person allowed this run, and hosts refused by `unknown: 'deny'`; each sorted and unique. @returns {{ allowed: string[], refused: string[] }} */
+    hostsReport: () => ({ allowed: [...runHosts].filter(([, d]) => d === 'allow').map(([h]) => h).sort(), refused: [...refusedHosts].sort() }),
     get caFile() { return path.join(certDir, 'ca.pem'); },
   };
 }

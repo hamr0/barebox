@@ -32,6 +32,8 @@ import { join } from "node:path";
 // then add the agent to it.
 const runtime = mkdtempSync(join(tmpdir(), "sbx-"));
 const proj = mkdtempSync(join(tmpdir(), "proj-"));
+// No `hosts` here, so every host passes with no first-contact ask. For asks pass `hosts: { unknown: "ask" }`
+// and a `gateFor`; `run()` and `sbx` ask by default.
 const proxy = createProxy({ runtime, port: 0, logFile: join(runtime, "mitm.log") });
 await proxy.ready;
 const child = launch({ runtime, agent: "fx", proj, command: ["bash", "-c", "echo hi"], socket: proxy.addAgent("fx"), caFile: proxy.caFile });
@@ -48,6 +50,8 @@ import { join } from "node:path";
 // The TCP port is opt-in for tests (bound to 127.0.0.1); agents connect
 // over their own unix socket: proxy.addAgent("fx") -> <runtime>/socks/fx.sock
 const runtime = mkdtempSync(join(tmpdir(), "sbx-"));
+// No `hosts` here, so every host passes with no first-contact ask. For asks pass `hosts: { unknown: "ask" }`
+// and a `gateFor`; `run()` and `sbx` ask by default.
 const proxy = createProxy({ runtime, port: 0, logFile: join(runtime, "mitm.log") });
 await proxy.ready;
 await proxy.close();
@@ -109,11 +113,12 @@ exact `host:port` pairs, such as a local model server, past the wall.
 
 ```js no-run
 import { run } from "barebox";
-const { exit, asks, audit, diff, runtime } = await run({
+const { exit, asks, audit, diff, runtime, hosts } = await run({
   proj: "/path/to/project",
   command: ["bash", "-c", "echo hi"],
   mode: "auto",
   overlay: true,        // writes land on the undo layer; `diff` lists them
+  // hosts: { allow: ["registry.npmjs.org"] },  // `hosts` in the result: { allowed, refused }
   onAsk: async (ask) => ({ decision: "deny", reason: "not today" }), // omit for the file checkpoint
 });
 ```
@@ -135,7 +140,7 @@ Its exit code mirrors the agent's.
 (positive integer) and `localLlm` (array of `"host:port"`). A flag beats the file, the file beats the default; an
 unknown key, bad value or bad JSON exits 2 naming the file and key. The file
 is hidden inside the sandbox wherever it resolves. The library does not read it.
-Two more keys, `labels` and `tenants`, are described under "Labels and model endpoints". `floor` (`{ pay?: string[], send?: string[] }`) lists your own payment and send domains: an entry is a host, `*.domain` (subdomains only) or `"METHOD host/path"`; any write to a listed host, or the one listed endpoint, asks in every mode, `trust` included, and the question shows the recipient, amount and currency fields found in the body (labelled by path), or says why none was read. Each of the three lists in the effect holds at most 6 fields, and 6 means "more than 5": a list of more than 5 is shown as "more than 5 fields", none listed. Endpoint entries match the request path case-insensitively, with `%XX` of unreserved characters decoded and `;params` dropped; `sbx pending` shows the floor entry and the effect lines. There are no built-in entries; an absent `floor` lists nothing. Two more, `env` and `secrets`, are described under "Keys the agent never holds".
+`hosts` (`{ allow?: string[], deny?: string[], unknown?: "ask"|"deny" }`; entries are a lower-case host or `*.domain`) decides which hosts the agent may reach: a `deny` host is refused in every mode before any DNS lookup, an `allow` host never gets the first-contact question, and any other host asks once on first contact in `ask` and `auto` (allow for this run, or deny; `trust` lets it through). `unknown: "deny"` refuses such hosts at once, which `sbx run` does by default with no terminal. Model endpoints, secret hosts and `localLlm` hosts never ask. In the library, `run({ hosts })` takes the same shape and its result carries `hosts: { allowed, refused }`; `createProxy({ hosts })` also takes `unknown: "allow"`, its default. `sbx run` prints a `hosts:` summary line at the start, and at the end the hosts you allowed as a line to paste into `hosts.allow`. Two more keys, `labels` and `tenants`, are described under "Labels and model endpoints". `floor` (`{ pay?: string[], send?: string[] }`) lists your own payment and send domains: an entry is a host, `*.domain` (subdomains only) or `"METHOD host/path"`; any write to a listed host, or the one listed endpoint, asks in every mode, `trust` included, and the question shows the recipient, amount and currency fields found in the body (labelled by path), or says why none was read. Each of the three lists in the effect holds at most 6 fields, and 6 means "more than 5": a list of more than 5 is shown as "more than 5 fields", none listed. Endpoint entries match the request path case-insensitively, with `%XX` of unreserved characters decoded and `;params` dropped; `sbx pending` shows the floor entry and the effect lines. There are no built-in entries; an absent `floor` lists nothing. Two more, `env` and `secrets`, are described under "Keys the agent never holds".
 
 ## Modes and the gate
 
@@ -275,6 +280,11 @@ it between runs (no proxy running) to start a new one.
   its outcome share `meta.id`; a request with a body gets one `body` line,
   `meta: { agent, rid, bodyBytes, bodySha256 }`, joined to its gate line by
   `action.rid`.
+- Every refused request has a `deny` line with `meta: { agent, code, note, method, url }`,
+  refusals before the gate included (a bad target, a host deny, the wall, a hold
+  timeout, a full hold queue). Without a `Host` header, `url` is the raw target.
+- In barebox's own lines, `url` (in `meta` and in `where`) has userinfo masked whole (`http://***@host/...`) and card
+  numbers masked to their last 4 digits. bareguard's gate lines keep the URL as sent.
 - Lines for an agent whose gate is not built, and every line when `gateFor` is
   omitted, are written by a runtime-level `sbx` gate (`meta.agent` names the
   agent).

@@ -47,7 +47,7 @@ const linesOf = (file) => {
  * One proxy on its own runtime, torn down after `fn`. `mode` builds the real
  * policy gates unless `gateFor` is given; `gateFor: null` is forward-all.
  */
-async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redact } = {}, fn) {
+async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redact, proxyOpts = {} } = {}, fn) {
   const rt = mkdtempSync(join(tmpdir(), 'bb-audit-'));
   const paths = runtimePaths(rt);
   const proxy = createProxy({ port: 0, logFile: paths.audit, runtime: rt, clientIdleMs: 5000,
@@ -56,6 +56,7 @@ async function withProxy({ mode = 'auto', gateFor, hold = {}, unsafe = {}, redac
       gateFor: gateFor ?? ((agent, { humanChannel }) =>
         policyGate({ agent, mode, auditPath: paths.audit, humanChannel })) }),
     ...(redact ? { redact } : {}),
+    ...proxyOpts,
     hold: { timeoutMs: 15000, pollMs: 25, ...hold } });
   const { port } = await proxy.ready;
   const t = {
@@ -213,6 +214,93 @@ describe('one audit file', () => {
       assert.match(resp.meta.url, /m=FWDALL/);
       await waitFor(() => t.lines().find((l) => l.verdict === 'deny'), 'deny annotate');
       assert.ok(t.lines().every((l) => l.run_id && l.seq), 'bareguard-stamped lines');
+    });
+  });
+});
+
+describe('a refused request names its method and URL', () => {
+  it('a 400 without Host, a host deny and a host-ask hold timeout each leave a deny line with method and url', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    const denyOf = (t, path) => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'deny' && l.meta?.url?.includes(path));
+    await withProxy({ hold: { timeoutMs: 600 }, proxyOpts: { hosts: { deny: ['denied.test'], unknown: 'ask' } } }, async (t) => {
+      const get = (host, path) => new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'GET', path: `http://${host}${path}`, headers: { host } },
+          (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end();
+      });
+      // 400: HTTP/1.0 with no Host, so the raw target is all there is.
+      const rawPath = `/only-path-${id}`;
+      await new Promise((resolve) => {
+        const s = net.connect(t.port, '127.0.0.1');
+        s.on('error', () => {}); s.on('data', () => {}); s.on('close', resolve);
+        s.write(`GET ${rawPath} HTTP/1.0\r\n\r\n`);
+      });
+      const bad = await waitFor(() => denyOf(t, rawPath), 'the 400 deny line');
+      assert.equal(bad.meta.code, 400);
+      assert.equal(bad.meta.method, 'GET');
+      assert.equal(bad.meta.url, rawPath);
+      // 403: hosts.deny.
+      const denyPath = `/deny-${id}`;
+      assert.equal(await get('denied.test', denyPath), 403);
+      const hd = await waitFor(() => denyOf(t, denyPath), 'the host deny line');
+      assert.equal(hd.meta.code, 403);
+      assert.equal(hd.meta.method, 'GET');
+      assert.equal(hd.meta.url, `http://denied.test${denyPath}`);
+      // Hold timeout: one ask is open, the second request waits and is refused with the first.
+      const p1 = `/ask1-${id}`; const p2 = `/ask2-${id}`;
+      const rs = await Promise.all([get('slow.test', p1), (async () => { await nap(150); return get('slow.test', p2); })()]);
+      assert.deepEqual(rs, [403, 403]);
+      const waiter = await waitFor(() => denyOf(t, p2), 'the waiter deny line');
+      assert.match(waiter.meta.note, /hold timeout/);
+      assert.equal(waiter.meta.method, 'GET');
+      assert.equal(waiter.meta.url, `http://slow.test${p2}`);
+      const asker = await waitFor(() => denyOf(t, p1), 'the asker deny line');
+      assert.equal(asker.meta.method, 'GET');
+      assert.equal(asker.meta.url, `http://slow.test${p1}`);
+      // slow.test was asked once: the waiter was refused with the asker, it did not ask again.
+      assert.equal(t.lines().filter((l) => l.phase === 'annotate' && l.verdict === 'hold' && l.meta?.url?.includes('slow.test')).length, 1);
+    });
+  });
+
+  it('a refused request\'s audit line masks userinfo and card numbers in the url, in where and meta', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    await withProxy({ proxyOpts: { hosts: { deny: ['denied.test'] } } }, async (t) => {
+      const status = await new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'GET',
+          path: `http://user:hunter2pass@denied.test/m-${id}?card=4111111111111111`, headers: { host: 'denied.test' } },
+        (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end();
+      });
+      assert.equal(status, 403);
+      const line = await waitFor(() => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'deny' && l.meta?.url?.includes(`m-${id}`)), 'the deny line');
+      assert.equal(line.meta.url, `http://***@denied.test/m-${id}?card=************1111`);
+      const raw = readFileSync(t.paths.audit, 'utf8').split('\n').filter((l) => l.includes(`m-${id}`)).join('\n');
+      assert.ok(raw.length > 0);
+      for (const leak of ['hunter2pass', 'user:', '4111111111111111']) assert.ok(!raw.includes(leak), `no ${leak} in the audit line`);
+    });
+  });
+
+  it('a parked hold\'s annotate line masks userinfo and card numbers in meta.url too', { timeout: 30000 }, async () => {
+    const id = crypto.randomBytes(4).toString('hex');
+    await withProxy({}, async (t) => {
+      // Same parking pattern as 'a hold joins': an auto-mode POST asks, so a hold parks.
+      const done = new Promise((resolve, reject) => {
+        const r = http.request({ host: '127.0.0.1', port: t.port, method: 'POST',
+          path: `http://user:hunter2pass@127.0.0.1:${up.port}/plain/m-${id}?card=4111111111111111`,
+          headers: { host: `127.0.0.1:${up.port}`, 'content-length': 5 } },
+        (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        r.on('error', reject); r.end('m=ONE');
+      });
+      done.catch(() => {});
+      const [h] = await t.parked();
+      const line = await waitFor(() => t.lines().find((l) => l.phase === 'annotate' && l.verdict === 'hold' && l.meta?.id === h.id), 'the hold line');
+      assert.equal(line.meta.url, `http://***@127.0.0.1:${up.port}/plain/m-${id}?card=************1111`);
+      t.answer(h.id, { decision: 'deny' });
+      await done;
+      // Annotate lines only: the gate's own check line (phase gate, action.url) is bareguard's and not asserted here.
+      const raw = readFileSync(t.paths.audit, 'utf8').split('\n').filter((l) => l.includes(`m-${id}`) && l.includes('"phase":"annotate"')).join('\n');
+      assert.ok(raw.length > 0);
+      for (const leak of ['hunter2pass', 'user:', '4111111111111111']) assert.ok(!raw.includes(leak), `no ${leak} in the annotate lines`);
     });
   });
 });

@@ -184,7 +184,7 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
     let seenAsk = null;
     const res = await run({
       proj, command: curlHold('RUNONASK'), runtime: rt,
-      unsafeTestOnly: { allowLoopback: true }, stdout: out.stream, stderr: err.stream,
+      hosts: { allow: ['127.0.0.1'] }, unsafeTestOnly: { allowLoopback: true }, stdout: out.stream, stderr: err.stream,
       onAsk: async (ask) => {
         // Slow on purpose: while parked, no answer file may appear — the
         // decision below must arrive with the answers dir still empty.
@@ -216,7 +216,7 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
     const err = capture();
     const pending = run({
       proj, command: curlHold('RUNFILE'), runtime: rt,
-      unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
+      hosts: { allow: ['127.0.0.1'] }, unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
       stdout: out.stream, stderr: err.stream,
     });
     const id = await waitFor(() => {
@@ -241,7 +241,7 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
     const err = capture();
     // curl gives up after 1s while the ask is still unanswered.
     const res = await run({
-      proj, runtime: rt, unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
+      proj, runtime: rt, hosts: { allow: ['127.0.0.1'] }, unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
       stdout: out.stream, stderr: err.stream,
       command: ['bash', '-c',
         `curl -s --max-time 1 --data m=RUNGONE http://127.0.0.1:${plainUp.port}/hold; exit 0`],
@@ -259,7 +259,7 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
     const err = capture();
     let asked = 0;
     const res = await run({
-      proj, runtime: rt, heldBodyMaxBytes: 16, unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
+      proj, runtime: rt, heldBodyMaxBytes: 16, hosts: { allow: ['127.0.0.1'] }, unsafeTestOnly: { allowLoopback: true }, timeoutMs: 15000,
       stdout: out.stream, stderr: err.stream,
       command: ['bash', '-c',
         `curl -s -w '\\nHTTP:%{http_code}' --max-time 10 --data "$(head -c 64 /dev/zero | tr '\\0' a)" http://127.0.0.1:${plainUp.port}/hold; exit 0`],

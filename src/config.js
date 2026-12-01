@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MODES } from './policy.js';
 import { floorList } from './lists.js';
+import { hostMatcher } from 'bareguard';
 
 const DEFAULTS = { mode: 'auto', localLlm: [], labels: [], tenants: {} };
 
@@ -80,6 +81,23 @@ const checkFloor = (/** @type {any} */ v) => {
   return null;
 };
 
+/** @param {unknown} v @returns {string|null} the error for a `hosts` value, or null */
+const checkHosts = (/** @type {any} */ v) => {
+  if (!isObj(v)) return 'must be an object of { allow?, deny?, unknown? }';
+  for (const [k, list] of Object.entries(v)) {
+    if (k === 'unknown') {
+      if (list !== 'ask' && list !== 'deny') return 'hosts.unknown must be "ask" or "deny"';
+    } else if (k === 'allow' || k === 'deny') {
+      if (!Array.isArray(list)) return `hosts.${k} must be an array`;
+      for (const [i, e] of list.entries()) {
+        if (typeof e !== 'string') return `hosts.${k}[${i}] must be a string`;
+        try { hostMatcher([e]); } catch (err) { return `hosts.${k}[${i}]: ${err instanceof Error ? err.message : String(err)}`; }
+      }
+    } else return `has unknown field "${k}"`;
+  }
+  return null;
+};
+
 /** Validators by key; each returns an error string or null. */
 const KEYS = {
   mode: (v) => (MODES.includes(v) ? null : `must be one of ${MODES.join(', ')}`),
@@ -94,6 +112,7 @@ const KEYS = {
     && Object.values(v).every((a) => Array.isArray(a) && a.length > 0 && a.every(isHttpUrl))
     ? null : 'must be an object of vendor -> non-empty array of http(s) URLs'),
   floor: checkFloor,
+  hosts: checkHosts,
   env: checkEnv,
   secrets: checkSecrets,
 };
@@ -113,7 +132,7 @@ export function configPath(env = process.env) {
  * Read the config file over the defaults. No file means defaults.
  *
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} naming the file (and the key) on invalid JSON, an unknown key or a bad value
  */
 export function loadConfig(env = process.env) {
@@ -155,7 +174,7 @@ export function loadConfig(env = process.env) {
  * @param {string} [flags.mode] `--mode`
  * @param {string} [flags.hold] `--hold` (`"never"` or a positive integer of seconds, as typed)
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
  * @throws {Error} as {@link loadConfig}
  */
 export function resolveConfig(flags = {}, env = process.env) {
