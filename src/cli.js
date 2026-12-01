@@ -219,7 +219,7 @@ async function run(args) {
     usage();
   }
   if (values.mode !== undefined && !MODES.includes(values.mode)) usage();
-  /** @type {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} */
+  /** @type {import('./config.js').Settings} */
   let cfg;
   try {
     cfg = resolveConfig({ mode: values.mode, profile: values.profile, hold: values.hold });

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `profiles` config key (`{ "<name>": { mode?, hosts?, secrets? } }`) and `sbx run --profile <name>`: one config file gives each sandbox or group its own policy, so two runs can sit side by side with different rules. A profile's `mode`, `hosts.allow`, `hosts.unknown` and whole `secrets` map replace the top level's; `hosts.deny` is the union, so a profile can add a denied host but never remove one; `--mode` beats the profile's mode; `floor` stays top-level and applies to every profile. Errors are loud: an unknown `--profile` exits 2 and lists the defined ones, and a bad profile stops every run, even one that picks another. `sbx run` prints `profile <name> (mode <mode>)` at the start, and an ask names the profile (a `profile=<name>` tail, a `profile` field with `--json`, `(profile <name>)` in the terminal question). A `fromEnv` secret is now checked only when the run's effective secrets use it.
+
 ### Fixed
 
 - A request refused at the CONNECT step, mostly an HTTPS host refused before any path is sent, now has `method: "CONNECT"` and its `host:port` target on its audit `deny` line. 0.15.0 said every refused request's deny line names its method and URL, but these lines named neither; only the `host` line next to them named the host. Upgrade and inner `CONNECT` refusals now name their method too.

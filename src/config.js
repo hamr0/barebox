@@ -149,10 +149,14 @@ export function configPath(env = process.env) {
 }
 
 /**
+ * @typedef {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} Settings the effective settings of one run (`heldBodyMaxMB` absent means the library default)
+ */
+
+/**
  * Read the config file over the defaults. No file means defaults.
  *
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }>, profiles?: Record<string, { mode?: string, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }> }} the file's settings over the defaults (`heldBodyMaxMB` absent means the library default)
+ * @returns {Settings & { profiles?: Record<string, Partial<Pick<Settings, 'mode'|'hosts'|'secrets'>>> }} the file's settings over the defaults
  * @throws {Error} naming the file (and the key) on invalid JSON, an unknown key or a bad value
  */
 export function loadConfig(env = process.env) {
@@ -188,7 +192,7 @@ export function loadConfig(env = process.env) {
  *
  * @param {ReturnType<typeof loadConfig>} top the file's settings without `profiles`
  * @param {NonNullable<ReturnType<typeof loadConfig>['profiles']>[string]} p one validated profile
- * @returns {Omit<ReturnType<typeof loadConfig>, 'profiles'>} the settings the run uses
+ * @returns {Settings} the settings the run uses
  */
 function withProfile(top, p) {
   const out = { ...top };
@@ -213,7 +217,7 @@ function withProfile(top, p) {
  * @param {string} [flags.profile] `--profile`: a name under `profiles`
  * @param {string} [flags.hold] `--hold` (`"never"` or a positive integer of seconds, as typed)
  * @param {NodeJS.ProcessEnv} [env] environment to read (default `process.env`)
- * @returns {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} effective settings (`heldBodyMaxMB` absent means the library default)
+ * @returns {Settings} effective settings, no `profiles` key
  * @throws {Error} as {@link loadConfig}
  */
 export function resolveConfig(flags = {}, env = process.env) {
