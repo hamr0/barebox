@@ -326,10 +326,12 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   const door = String(proxyPort);
   // `-lf /dev/null` drops socat's own log: an early-closed connection prints harmless `E` lines.
   // Safe because a bridge that failed to start is still caught below by the door probe (exit 99).
+  // The second check catches a dead proxy (sbx killed before bwrap armed `--die-with-parent`);
+  // stopping socat lets the box's pid 1 exit, so nothing is left behind.
   const inner = 'ip link set lo up 2>/dev/null; ' +
-    `socat -lf /dev/null TCP-LISTEN:${door},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/sbx/agent.sock & ` +
+    `socat -lf /dev/null TCP-LISTEN:${door},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/sbx/agent.sock & sp=$!; ` +
     `ok=; for i in $(seq 1 50); do (echo > /dev/tcp/127.0.0.1/${door}) 2>/dev/null && { ok=1; break; }; sleep 0.1; done; ` +
-    '[ -n "$ok" ] || exit 99; exec "$@"';
+    '[ -n "$ok" ] && socat -u /dev/null UNIX-CONNECT:/run/sbx/agent.sock 2>/dev/null || { kill $sp 2>/dev/null; exit 99; }; exec "$@"';
   const bwrapArgs = [...args, '/usr/bin/bash', '-c', inner, 'bash', ...command];
   // A clean spawn environment: bwrap's own pid-1 process keeps the environment it was started
   // with (it is `/proc/1/environ` inside), so the host's must not be it. With limits the wrap

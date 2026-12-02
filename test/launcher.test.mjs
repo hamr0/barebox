@@ -1,7 +1,7 @@
 // Launcher tests: validation pure, walls need bwrap (real shell/CI, not sandbox).
 import { describe, it, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, execFile } from 'node:child_process';
+import { execFileSync, execFile, spawn } from 'node:child_process';
 import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, chmodSync, lstatSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
@@ -801,6 +801,28 @@ describe('launch walls (needs bwrap)', { skip: NEED_SANDBOX }, () => {
     const c = launch({ runtime: rt, agent: 'tx', proj, env: { set: { PATH: '/nonexistent' } },
       command: ['true'] });
     assert.equal((await run(c)).code, 99);
+  });
+
+  it('exits 99 and leaves nothing behind when no proxy listens on the agent socket', { timeout: 30000 }, async () => {
+    // A stale socket file: a child listens, then is SIGKILLed, so the file stays and nobody answers.
+    const sock = join(rt, 'socks', 'dp.sock');
+    mkdirSync(join(rt, 'socks'), { recursive: true });
+    try { rmSync(sock); } catch {}
+    const lis = spawn(process.execPath, ['-e',
+      `require('net').createServer().listen(${JSON.stringify(sock)}, () => console.log('up'))`]);
+    await new Promise((r) => lis.stdout.once('data', r));
+    lis.kill('SIGKILL');
+    await new Promise((r) => lis.once('close', r));
+    assert.ok(existsSync(sock), 'the stale socket file is there');
+    const c = launch({ runtime: rt, agent: 'dp', proj, proxyPort: 3991,
+      command: ['bash', '-c', 'echo command-ran'] });
+    const r = await run(c);
+    assert.equal(r.code, 99);
+    assert.ok(!r.out.includes('command-ran'), 'the command never ran');
+    await new Promise((res) => setTimeout(res, 1000));
+    let left = '';
+    try { left = execFileSync('pgrep', ['-f', `[b]wrap.*${rt}/|[s]ocat.*TCP-LISTEN:3991,`], { encoding: 'utf8' }); } catch {}
+    assert.equal(left, '', `processes left behind: ${left}`);
   });
 
   it('sets CA trust env pointing at a readable combined bundle', async () => {
