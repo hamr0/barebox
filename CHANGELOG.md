@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.17.0] - 2026-12-02
+
+### Added
+
+- A size limit per sandbox. Each sandbox runs in a systemd user scope with memory capped at the smaller of 4096 MB and half the host's RAM, swap at 2048 MB and 2000 processes, so one runaway agent cannot take the machine. New config key `limits: { memoryMB, swapMB, programs }`, top level only (a profile may not set it); `swapMB: 0` means no swap. Bounds: `memoryMB` and `swapMB` at most 1048576, `programs` at most 4194304, and `memoryMB` at most the host's RAM, else `run failed: limits.memoryMB N is more than this host's RAM (M MB)` and exit 1. `sbx run` prints `limits: memory N MB + M MB swap, P processes` at the start (`no swap,` when `swapMB` is 0) and `limits: none hit` or `limit hit: memory (killed), processes (N refused)` at the end; `--json` gives `limits` events. With no systemd user session the run goes ahead unlimited and says `limits: off (<reason>)`. `run({ limits })` takes the same shape (`null` means unlimited) and the result carries `limits`.
+- An orphaned box ends itself. If `sbx` is killed in bubblewrap's first milliseconds, before `--die-with-parent` is armed, the sandbox now notices the proxy is gone, stops and exits 99 instead of running on. Exit 99 is documented: the sandbox could not reach the proxy at start and the command did not run.
+
 ## [0.16.1] - 2026-12-01
 
 ### Changed
