@@ -302,12 +302,20 @@ describe('limits in a real sandbox', () => {
     const marker = `${5000 + (process.pid % 1000)}.25`;
     const x = mkdtempSync(join(root, 'x'));
     const sbxp = spawn(process.execPath, [CLI, 'run', '--', 'sleep', marker], { cwd: proj, env: { ...process.env, XDG_CONFIG_HOME: x }, stdio: 'ignore' });
-    const alive = async () => (await execA('pgrep', ['-f', `[s]leep ${marker}`]).then(() => true, () => false));
-    const unitUp = async () => (await execA('systemctl', ['--user', 'list-units', '--no-legend', 'barebox-*']).then((r) => r.stdout, () => '')).includes(`-${sbxp.pid}.scope`);
+    const agentUp = async () => (await execA('pgrep', ['-f', `^sleep ${marker}`]).then(() => true, () => false));
+    const unitName = async () => ((await execA('systemctl', ['--user', 'list-units', '--no-legend', 'barebox-*']).then((r) => r.stdout, () => '')).match(new RegExp(`barebox-\\S*-${sbxp.pid}\\.scope`)) || [])[0];
+    const up = async () => (await agentUp()) && !!(await unitName());
     try {
-      await waitFor(async () => (await alive()) && (await unitUp()), 'the box and its unit to be up');
+      await waitFor(up, 'the box and its unit to be up');
       sbxp.kill('SIGKILL');
-      await waitFor(async () => !(await alive()) && !(await unitUp()), 'the box and its unit to be gone', 2000);
-    } finally { sbxp.kill('SIGKILL'); await execA('pkill', ['-f', `[s]leep ${marker}`]).catch(() => {}); }
+      await waitFor(async () => !(await agentUp()) && !(await unitName()), 'the box and its unit to be gone', 2000);
+    } finally {
+      sbxp.kill('SIGKILL');
+      // ns pid 1 ignores SIGTERM from outside its namespace, so stop the unit rather than signal the processes
+      const unit = await unitName();
+      if (unit) await execA('systemctl', ['--user', 'stop', unit]).catch(() => {});
+      await execA('pkill', ['-KILL', '-f', `^sleep ${marker}`]).catch(() => {});
+      await execA('pkill', ['-KILL', '-f', `^/usr/bin/bwrap.*sleep ${marker}`]).catch(() => {});
+    }
   });
 });
