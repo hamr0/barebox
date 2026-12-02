@@ -131,17 +131,17 @@ export function wrapSpawn({ agent, limits, bwrap, args, from, noExpand = false }
 const maxCount = (text) => Number(/^max\s+(\d+)/m.exec(text)?.[1] ?? 0);
 
 /**
- * Watch one running sandbox: poll its scope's `pids.events` and `memory.events`
- * every 50 ms and keep the largest `max` seen (the cgroup dir vanishes at exit).
+ * Watch one running sandbox: poll its scope's `pids.events` every 50 ms and
+ * keep the largest `max` seen (the cgroup dir vanishes at exit).
  * For the first ms bwrap is still in the parent's cgroup, so nothing is read
  * until its cgroup path ends in the scope's unit.
  *
  * @param {number|undefined} pid the child's pid (systemd-run execs in place, so it is bwrap's)
  * @param {string} unit the unit name from {@link unitName}
- * @returns {{ stop: () => Promise<{ pids: number, memory: number }> }} `stop` ends the polling and returns the counters
+ * @returns {{ stop: () => Promise<{ pids: number }> }} `stop` ends the polling and returns the counter
  */
 export function watchScope(pid, unit) {
-  const seen = { pids: 0, memory: 0 };
+  const seen = { pids: 0 };
   let busy = false;
   const poll = async () => {
     if (busy || pid === undefined) return;
@@ -151,7 +151,6 @@ export function watchScope(pid, unit) {
       if (!rel?.endsWith(`/${unit}.scope`)) return;
       const dir = `/sys/fs/cgroup${rel}`;
       seen.pids = Math.max(seen.pids, maxCount(await readFile(`${dir}/pids.events`, 'utf8')));
-      seen.memory = Math.max(seen.memory, maxCount(await readFile(`${dir}/memory.events`, 'utf8')));
     } catch {} finally { busy = false; }
   };
   const timer = setInterval(poll, POLL_MS);
@@ -163,7 +162,7 @@ export function watchScope(pid, unit) {
  * `Result` (`oom-kill`), then clears that one failed unit.
  *
  * @param {string} unit the unit name from {@link unitName}
- * @param {{ pids: number, memory: number }} seen the watch's counters
+ * @param {{ pids: number }} seen the watch's counter
  * @param {NodeJS.ProcessEnv} [from] where XDG_RUNTIME_DIR is read (default `process.env`)
  * @returns {Promise<LimitsHit>}
  */

@@ -117,6 +117,7 @@ There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/
 | `secrets` | none | keys the agent never holds |
 | `profiles` | none | named sets of `mode`, `hosts` and `secrets`; `sbx run --profile <name>` lays one over the top level |
 | `env` | none | `pass`: host variables let in by name; `set`: variables set inside |
+| `limits` | memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes | `{ memoryMB, swapMB, programs }`: the size limit of each sandbox (see "limits") |
 | `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
 | `heldBodyMaxMB` | 50 | the biggest body a held request may carry; a bigger one is denied |
 | `localLlm` | none | `"host:port"` of a local model server, let past the private-address check; use a non-default port (an entry names no scheme, so `:80` and `:443` blur) |
@@ -222,6 +223,15 @@ Give each agent its own hosts and keys without a second config file. A profile i
 - Errors are loud. A profile with any other key, a bad value or a bad name (it follows the `--name` rule: lower case, digits and `-`) stops every `sbx run`, even one that picks a different profile. An unknown `--profile` exits 2, names the profile and lists the ones defined. It never falls back to the top level.
 - A `fromEnv` secret is checked only when the run uses it: a variable that is unset stops a run whose secrets include it.
 - The start line shows what the run uses (`profile web (mode auto)`), and an ask names the profile: a ` profile=web` tail on the plain line, a `profile` field with `--json`, and `(profile web)` in the terminal question. `sbx pending` from another terminal does not show it.
+
+### limits
+
+- Each sandbox runs in a systemd user scope, so the agent and all its children share one memory and process budget; the proxy stays outside it. One key, top level only (a profile that sets it is refused): `"limits": { "memoryMB": 4096, "swapMB": 2048, "programs": 2000 }`. Every field is optional.
+- Defaults: memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes. They sit well above what real work used in testing (the barebox suite peaked at 740 MB and 189 processes).
+- `memoryMB` and `programs` are positive whole numbers. `swapMB` is a whole number, and `0` means no swap: the box is killed as soon as it passes `memoryMB`.
+- Where the host has no systemd user session (some WSL2 setups, containers), the run goes ahead with no limits and says so on its start line, `limits: off (<reason>)`. With `--json` the start and end are `limits` events.
+- Start line: `limits: memory 4096 MB + 2048 MB swap, 2000 processes` (`no swap,` when `swapMB` is 0). End line: `limits: none hit`, or `limit hit: memory (killed), processes (N refused)` with only the parts that were hit.
+- Limits are per sandbox: many busy sandboxes can still add up past the host's RAM.
 
 ## Numbers
 
