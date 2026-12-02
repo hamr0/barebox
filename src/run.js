@@ -75,7 +75,7 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
  * @property {{ pass?: string[], set?: Record<string, string> }} [env] the sandbox's environment (M5), the config `env` shape: the host environment never reaches it except a short default list (`TERM`, `LANG`, `LC_*`, `TZ`, ...), the host variables named in `pass` and the values in `set` (see `launch`)
  * @property {boolean} [overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; the result's `diff` lists the run's changes for commit/rollback
  * @property {string[]} [overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
- * @property {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [limits] M18: the sandbox's size limits, the config `limits` shape; missing values take the defaults (memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes); `null` runs unlimited. Set in a systemd user scope; where the host cannot, the run goes ahead unlimited and the result says why
+ * @property {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [limits] M18: the sandbox's size limits, the config `limits` shape (`memoryMB` may not exceed the host's RAM: the run rejects before any runtime dir); missing values take the defaults (memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes); `null` runs unlimited. Set in a systemd user scope; where the host cannot, the run goes ahead unlimited and the result says why
  * @property {(info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void} [onLimits] called once before the sandbox starts with whether limits are applied (the numbers, or the reason they are off)
  */
 
@@ -130,11 +130,11 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   }
   // Once per run: the placeholders are fresh per run. A secret without a value throws here, before any runtime dir.
   const loaded = loadSecrets(secrets ?? {});
+  // M18: undefined means the defaults (safe by default), null means unlimited. A refused value throws here, before any runtime dir.
+  const wanted = limits === null ? null : resolveLimits(limits ?? {});
   // Short temp dir: agent socket paths inherit it and cap at ~108 chars.
   const rt = runtime ?? createRuntime();
   const audit = runtimePaths(rt).audit;
-  // M18: undefined means the defaults (safe by default), null means unlimited.
-  const wanted = limits === null ? null : resolveLimits(limits ?? {});
   const probed = wanted ? await probeLimits() : { reason: 'not requested', noExpand: false };
   const reason = probed.reason;
   const applied = wanted && !reason ? wanted : null;

@@ -44,18 +44,20 @@ function run1(cmd, args, env, timeout) {
 
 /**
  * The limits a sandbox gets: the config's values over the defaults. An explicit
- * value is used as given; the half-of-RAM cap applies to the default memory only.
+ * value is used as given; the half-of-RAM cap applies to the default memory only. An explicit
+ * `memoryMB` above the host's RAM is refused; when RAM cannot be read it is kept.
  *
  * @param {{ memoryMB?: number, swapMB?: number, programs?: number }} [given] the config `limits` key
  * @param {string} [meminfo] text of `/proc/meminfo` (default: read it)
  * @returns {Limits} defaults: memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes
+ * @throws {Error} `limits.memoryMB <N> is more than this host's RAM (<M> MB)`
  */
 export function resolveLimits(given = {}, meminfo) {
   let memoryMB = given.memoryMB;
-  if (memoryMB === undefined) {
-    const kb = Number(/^MemTotal:\s+(\d+)\s+kB/m.exec(meminfo ?? readFileSync('/proc/meminfo', 'utf8'))?.[1]);
-    memoryMB = Number.isFinite(kb) && kb > 0 ? Math.min(4096, Math.floor(kb / 1024 / 2)) : 4096;
-  }
+  const kb = Number(/^MemTotal:\s+(\d+)\s+kB/m.exec(meminfo ?? readFileSync('/proc/meminfo', 'utf8'))?.[1]);
+  const known = Number.isFinite(kb) && kb > 0;
+  if (memoryMB === undefined) memoryMB = known ? Math.min(4096, Math.floor(kb / 1024 / 2)) : 4096;
+  else if (known && memoryMB > Math.floor(kb / 1024)) throw new Error(`limits.memoryMB ${memoryMB} is more than this host's RAM (${Math.floor(kb / 1024)} MB)`);
   return { memoryMB, swapMB: given.swapMB ?? 2048, programs: given.programs ?? 2000 };
 }
 

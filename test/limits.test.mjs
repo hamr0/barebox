@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Writable } from 'node:stream';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,6 +76,13 @@ describe('limits config key', () => {
     assert.throws(() => load({ limits: { programs: 0 } }), /limits\.programs must be a positive integer/);
   });
 
+  it('refuses values systemd cannot take, accepts the bounds', () => {
+    assert.throws(() => load({ limits: { memoryMB: 1e20 } }), /limits\.memoryMB must be at most 1048576/);
+    assert.throws(() => load({ limits: { swapMB: 1048577 } }), /limits\.swapMB must be at most 1048576/);
+    assert.throws(() => load({ limits: { programs: 4194305 } }), /limits\.programs must be at most 4194304/);
+    assert.deepEqual(load({ limits: { swapMB: 1048576, programs: 4194304 } }).limits, { swapMB: 1048576, programs: 4194304 });
+  });
+
   it('is top level only: a profile with limits is a config error', () => {
     assert.throws(() => load({ profiles: { p: { limits: { programs: 5 } } } }), /profile "p": key "limits" is not allowed/);
   });
@@ -94,6 +101,30 @@ describe('limits defaults', () => {
   });
   it('an explicit value is used as given, even above half the RAM', () => {
     assert.deepEqual(resolveLimits({ memoryMB: 3000, programs: 9 }, info(4)), { memoryMB: 3000, swapMB: 2048, programs: 9 });
+  });
+});
+
+describe('limits above the host RAM', () => {
+  const eightGB = `MemTotal:       ${8 * 1024 * 1024} kB\n`;
+  it('an explicit memoryMB above the RAM throws, the RAM itself does not, an unreadable meminfo keeps the value', () => {
+    assert.throws(() => resolveLimits({ memoryMB: 9000 }, eightGB), /^Error: limits\.memoryMB 9000 is more than this host's RAM \(8192 MB\)$/);
+    assert.equal(resolveLimits({ memoryMB: 8192 }, eightGB).memoryMB, 8192);
+    assert.equal(resolveLimits({ memoryMB: 9000 }, '').memoryMB, 9000);
+  });
+
+  it('run() rejects with that message and creates no runtime dir', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bb-lim-'));
+    const oldTmp = process.env.TMPDIR;
+    process.env.TMPDIR = root; // createRuntime() uses os.tmpdir(): a private dir, no race with other files
+    try {
+      const proj = join(root, 'p');
+      mkdirSync(proj);
+      await assert.rejects(run({ proj, command: ['true'], limits: { memoryMB: 1e9 } }), /limits\.memoryMB 1000000000 is more than this host's RAM \(\d+ MB\)/);
+      assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('sbx-')), []);
+    } finally {
+      if (oldTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTmp;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -184,6 +215,12 @@ describe('limits in a real sandbox', () => {
       return { out: e.stdout ?? '', err: e.stderr ?? '', code: e.code };
     }
   }
+
+  it('memoryMB above the RAM: run failed, exit 1', async () => {
+    const r = await sbx(['--', 'true'], { cfg: { limits: { memoryMB: 1000000 } } });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /^run failed: limits\.memoryMB 1000000 is more than this host's RAM \(\d+ MB\)$/m);
+  });
 
   it('the box sees only PATH, sits in the barebox scope with the limits set, and sbx does not', async () => {
     const cap = capture();

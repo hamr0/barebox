@@ -99,12 +99,16 @@ const checkHosts = (/** @type {any} */ v) => {
   return null;
 };
 
-/** `limits` (M18): `{ memoryMB?, swapMB?, programs? }`, `memoryMB` and `programs` positive integers, `swapMB` a whole number, 0 (no swap) or more. @param {unknown} v @returns {string|null} */
+/** Upper bounds of `limits` (M18): systemd takes 64-bit counts, so a typo like `1e20` must fail here, not in systemd-run. `programs`: the kernel's pid_max ceiling. */
+const LIMIT_MAX = { memoryMB: 1048576, swapMB: 1048576, programs: 4194304 };
+
+/** `limits` (M18): `{ memoryMB?, swapMB?, programs? }`, `memoryMB` and `programs` positive integers, `swapMB` a whole number, 0 (no swap) or more; `memoryMB` and `swapMB` at most 1048576 (1 TB), `programs` at most 4194304. (`memoryMB` above the host's RAM is refused later, by `resolveLimits`.) @param {unknown} v @returns {string|null} */
 const checkLimits = (v) => {
   if (!isObj(v)) return 'must be an object of { memoryMB?, swapMB?, programs? }';
   for (const [k, n] of Object.entries(/** @type {Record<string, any>} */ (v))) {
     if (k !== 'memoryMB' && k !== 'swapMB' && k !== 'programs') return `has unknown field "${k}"`;
     if (k === 'swapMB' ? !Number.isInteger(n) || n < 0 : !Number.isInteger(n) || n <= 0) return `limits.${k} must be ${k === 'swapMB' ? 'a whole number, 0 or more' : 'a positive integer'}`;
+    if (n > LIMIT_MAX[k]) return `limits.${k} must be at most ${LIMIT_MAX[k]}`;
   }
   return null;
 };
