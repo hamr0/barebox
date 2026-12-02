@@ -80,6 +80,7 @@ Then a payment stops like this, with the recipient, amount and currency pulled f
 - **Private and local addresses,** checked after DNS on every resolved IP.
 - **Real API keys,** swapped in only after a yes, only over HTTPS, only to the key's own hosts.
 - **The agent answering its own asks,** and reading the config file.
+- **A runaway sandbox:** each one runs in a systemd user scope capped at memory `min(4 GB, half your RAM)` + 2 GB swap and 2000 processes (the `limits` key); with no systemd user session it runs unlimited and says so.
 - **A host you never chose:** the first request to it asks (`ask` and `auto`), before its name is resolved; `hosts.deny` refuses a host in every mode. With no terminal an unknown host is refused at once.
 
 ## Not blocked yet

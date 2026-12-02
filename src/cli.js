@@ -38,6 +38,7 @@ import { resolveConfig } from './config.js';
 import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
 import { run as sandboxRun } from './run.js';
+import { hitLine, startLine } from './limits.js';
 import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail, askUrl } from './prompt.js';
 import { DEFAULT_POLL_MS, writeTmpFile } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
@@ -294,7 +295,7 @@ async function run(args) {
   err(`hosts: ${cfg.hosts?.allow?.length ?? 0} allowed, ${cfg.hosts?.deny?.length ?? 0} denied in config; other hosts ${
     mode === 'trust' ? 'pass (trust)' : hostsUnknown === 'ask' ? 'ask on first contact'
       : cfg.hosts?.unknown ? 'are refused' : 'are refused (no terminal)'}`);
-  /** @type {{ exit: number, diff: { path: string }[], hosts: { allowed: string[], refused: string[] } } | null} */
+  /** @type {{ exit: number, diff: { path: string }[], hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } } | null} */
   let result = null;
   try {
     // SBX_OVERLAY_IGNORE extends the M4 ignore list (Q3) as comma names.
@@ -307,6 +308,11 @@ async function run(args) {
       ...(cfg.heldBodyMaxMB ? { heldBodyMaxBytes: cfg.heldBodyMaxMB * 1048576 } : {}),
       unsafeTestOnly: { allowLoopback: process.env.SBX_UNSAFE_TEST_ALLOW_LOOPBACK === '1' },
       overlay,
+      ...(cfg.limits ? { limits: cfg.limits } : {}),
+      onLimits: (info) => {
+        if (json) out(JSON.stringify({ ev: 'limits', ...info }));
+        else err(startLine(info));
+      },
       ...(extraIgnore.length ? { overlayIgnore: ['node_modules', ...extraIgnore] } : {}),
       onEvent: (e) => {
         if (e.type === 'ask') emitAsk(e.ask);
@@ -325,6 +331,8 @@ async function run(args) {
   prompt?.close();
   if (json) out(JSON.stringify({ ev: 'done', exit: result.exit }));
   else out(`done exit ${result.exit}`);
+  if (json) out(JSON.stringify({ ev: 'limits', ...result.limits }));
+  else if (result.limits.applied) err(hitLine(result.limits.hit));
   const { allowed, refused } = result.hosts;
   if (json) {
     if (allowed.length || refused.length) out(JSON.stringify({ ev: 'hosts', allowed, refused }));

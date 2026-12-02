@@ -529,11 +529,14 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
     const code = await r.closed;
     assert.equal(code, 3, `stderr: ${r.err()}`);
     const lines = r.out().trim().split('\n').map((l) => JSON.parse(l));
-    assert.equal(lines.length, 3, `stdout must carry exactly ask+decided+done: ${r.out()}`);
-    assert.equal(lines[0].ev, 'ask');
-    assert.match(lines[0].url, /\/hold/);
-    assert.deepEqual(lines[1], { ev: 'decided', id, decision: 'allow' });
-    assert.deepEqual(lines[2], { ev: 'done', exit: 3 });
+    // M18: a limits event opens the stream and another closes it.
+    assert.equal(lines.length, 5, `stdout must carry exactly limits+ask+decided+done+limits: ${r.out()}`);
+    assert.equal(lines[0].ev, 'limits');
+    assert.equal(lines[1].ev, 'ask');
+    assert.match(lines[1].url, /\/hold/);
+    assert.deepEqual(lines[2], { ev: 'decided', id, decision: 'allow' });
+    assert.deepEqual(lines[3], { ev: 'done', exit: 3 });
+    assert.equal(lines[4].ev, 'limits');
   });
 
   it('--json --mode ask: a denied hold prints ask, decided for the same id, then done', { timeout: 120000 }, async (t) => {
@@ -548,9 +551,9 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
     const code = await r.closed;
     assert.equal(code, 0, `stderr: ${r.err()}`);
     const lines = r.out().trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => l.ev), ['ask', 'decided', 'done'], r.out());
-    assert.equal(lines[0].id, id);
-    assert.deepEqual(lines[1], { ev: 'decided', id, decision: 'deny', reason: 'nope' });
+    assert.deepEqual(lines.map((l) => l.ev), ['limits', 'ask', 'decided', 'done', 'limits'], r.out());
+    assert.equal(lines[1].id, id);
+    assert.deepEqual(lines[2], { ev: 'decided', id, decision: 'deny', reason: 'nope' });
   });
 
   it('human mode prints a decided line with its reason', { timeout: 120000 }, async (t) => {
