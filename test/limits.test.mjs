@@ -69,6 +69,13 @@ describe('limits config key', () => {
     assert.throws(() => load({ limits: [1] }), /key "limits" must be an object/);
   });
 
+  it('allows swapMB 0 (no swap) and still rejects -1, 1.5, memoryMB 0 and programs 0', () => {
+    assert.deepEqual(load({ limits: { swapMB: 0 } }).limits, { swapMB: 0 });
+    for (const bad of [-1, 1.5]) assert.throws(() => load({ limits: { swapMB: bad } }), /limits\.swapMB must be a whole number, 0 or more/, String(bad));
+    assert.throws(() => load({ limits: { memoryMB: 0 } }), /limits\.memoryMB must be a positive integer/);
+    assert.throws(() => load({ limits: { programs: 0 } }), /limits\.programs must be a positive integer/);
+  });
+
   it('is top level only: a profile with limits is a config error', () => {
     assert.throws(() => load({ profiles: { p: { limits: { programs: 5 } } } }), /profile "p": key "limits" is not allowed/);
   });
@@ -82,12 +89,19 @@ describe('limits defaults', () => {
   it('4 GB host: memory is half the RAM', () => {
     assert.deepEqual(resolveLimits({}, info(4)), { memoryMB: 2048, swapMB: 2048, programs: 2000 });
   });
+  it('swapMB 0 stays 0, not the default', () => {
+    assert.equal(resolveLimits({ swapMB: 0 }, info(4)).swapMB, 0);
+  });
   it('an explicit value is used as given, even above half the RAM', () => {
     assert.deepEqual(resolveLimits({ memoryMB: 3000, programs: 9 }, info(4)), { memoryMB: 3000, swapMB: 2048, programs: 9 });
   });
 });
 
 describe('limits wrap', () => {
+  it('swapMB 0 gives MemorySwapMax=0M', () => {
+    const w = wrapSpawn({ agent: 'ab1', limits: { memoryMB: 100, swapMB: 0, programs: 30 }, bwrap: 'b', args: [] });
+    assert.ok(w.args.includes('MemorySwapMax=0M'));
+  });
   it('names the unit, the description, the three limits and clears the environment before bwrap', () => {
     const w = wrapSpawn({ agent: 'ab1', limits: { memoryMB: 100, swapMB: 50, programs: 30 }, bwrap: '/usr/bin/bwrap', args: ['--x', 'y', 'echo ${A} $B $$'], noExpand: true,
       from: { XDG_RUNTIME_DIR: '/run/user/1', HOME: '/h', SECRET_TOKEN: 's' } });
@@ -141,6 +155,7 @@ describe('limits end lines', () => {
     assert.equal(hitLine({ memory: false, processes: 7 }), 'limit hit: processes (7 refused)');
     assert.equal(hitLine({ memory: true, processes: 7 }), 'limit hit: memory (killed), processes (7 refused)');
     assert.equal(startLine({ applied: true, limits: { memoryMB: 1, swapMB: 2, programs: 3 } }), 'limits: memory 1 MB + 2 MB swap, 3 processes');
+    assert.equal(startLine({ applied: true, limits: { memoryMB: 1, swapMB: 0, programs: 3 } }), 'limits: memory 1 MB, no swap, 3 processes');
     assert.equal(startLine({ applied: false, reason: 'why' }), 'limits: off (why)');
   });
 });

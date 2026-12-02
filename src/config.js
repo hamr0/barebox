@@ -99,12 +99,12 @@ const checkHosts = (/** @type {any} */ v) => {
   return null;
 };
 
-/** `limits` (M18): `{ memoryMB?, swapMB?, programs? }`, each a positive integer. @param {unknown} v @returns {string|null} */
+/** `limits` (M18): `{ memoryMB?, swapMB?, programs? }`, `memoryMB` and `programs` positive integers, `swapMB` a whole number, 0 (no swap) or more. @param {unknown} v @returns {string|null} */
 const checkLimits = (v) => {
   if (!isObj(v)) return 'must be an object of { memoryMB?, swapMB?, programs? }';
   for (const [k, n] of Object.entries(/** @type {Record<string, any>} */ (v))) {
     if (k !== 'memoryMB' && k !== 'swapMB' && k !== 'programs') return `has unknown field "${k}"`;
-    if (!Number.isInteger(n) || n <= 0) return `limits.${k} must be a positive integer`;
+    if (k === 'swapMB' ? !Number.isInteger(n) || n < 0 : !Number.isInteger(n) || n <= 0) return `limits.${k} must be ${k === 'swapMB' ? 'a whole number, 0 or more' : 'a positive integer'}`;
   }
   return null;
 };

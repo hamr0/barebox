@@ -195,5 +195,5 @@ export function hitLine(hit) {
  * @returns {string}
  */
 export const startLine = (info) => info.applied && info.limits
-  ? `limits: memory ${info.limits.memoryMB} MB + ${info.limits.swapMB} MB swap, ${info.limits.programs} processes`
+  ? `limits: memory ${info.limits.memoryMB} MB${info.limits.swapMB === 0 ? ', no swap,' : ` + ${info.limits.swapMB} MB swap,`} ${info.limits.programs} processes`
   : `limits: off (${info.reason})`;
