@@ -232,6 +232,7 @@ Give each agent its own hosts and keys without a second config file. A profile i
 - Where the host has no systemd user session (some WSL2 setups, containers), the run goes ahead with no limits and says so on its start line, `limits: off (<reason>)`. With `--json` the start and end are `limits` events.
 - Start line: `limits: memory 4096 MB + 2048 MB swap, 2000 processes` (`no swap,` when `swapMB` is 0). End line: `limits: none hit`, or `limit hit: memory (killed), processes (N refused)` with only the parts that were hit.
 - Limits are per sandbox: many busy sandboxes can still add up past the host's RAM.
+- Exit 99 from `sbx run` is barebox's, not the agent's: the sandbox could not reach barebox's proxy at start (the inside bridge did not come up, for example no `socat` on the inside `PATH`, or the proxy was already gone, for example `sbx` was killed), and the command did not run.
 
 ## Numbers
 
