@@ -32,6 +32,7 @@ import { launch } from './launcher.js';
 import { diffOverlay } from './overlay.js';
 import { MODES, gateFor } from './policy.js';
 import { loadSecrets } from './secrets.js';
+import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './limits.js';
 
 /**
  * A collected ask record: the parked ask plus how it was decided.
@@ -74,6 +75,8 @@ import { loadSecrets } from './secrets.js';
  * @property {{ pass?: string[], set?: Record<string, string> }} [env] the sandbox's environment (M5), the config `env` shape: the host environment never reaches it except a short default list (`TERM`, `LANG`, `LC_*`, `TZ`, ...), the host variables named in `pass` and the values in `set` (see `launch`)
  * @property {boolean} [overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; the result's `diff` lists the run's changes for commit/rollback
  * @property {string[]} [overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
+ * @property {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [limits] M18: the sandbox's size limits, the config `limits` shape; missing values take the defaults (memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes); `null` runs unlimited. Set in a systemd user scope; where the host cannot, the run goes ahead unlimited and the result says why
+ * @property {(info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void} [onLimits] called once before the sandbox starts with whether limits are applied (the numbers, or the reason they are off)
  */
 
 /**
@@ -99,8 +102,10 @@ import { loadSecrets } from './secrets.js';
  * @param {Record<string, { fromEnv?: string, value?: string, hosts: string[] }>|null} [opts.secrets] keys the agent never holds (M5), the config `secrets` shape; see {@link RunOptions}
  * @param {{ pass?: string[], set?: Record<string, string> }|null} [opts.env] the sandbox's environment (M5), the config `env` shape; see {@link RunOptions}
  * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project instead of binding it read-only; the result's `diff` lists the run's changes for commit/rollback
+ * @param {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [opts.limits] M18 size limits; see {@link RunOptions}
+ * @param {((info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void)|null} [opts.onLimits] called once before the sandbox starts; see {@link RunOptions}
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
- * @returns {Promise<{ exit: number, asks: AskRecord[], audit: string, diff: import('./overlay.js').OverlayChange[], runtime: string, hosts: { allowed: string[], refused: string[] } }>} the agent process exit code, the collected ask records, the JSONL audit log path, the run's overlay diff (M4), the runtime dir addressing it, and the hosts a person allowed or `unknown: 'deny'` refused (M14)
+ * @returns {Promise<{ exit: number, asks: AskRecord[], audit: string, diff: import('./overlay.js').OverlayChange[], runtime: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } }>} the agent process exit code, the collected ask records, the JSONL audit log path, the run's overlay diff (M4), the runtime dir addressing it, the hosts a person allowed or `unknown: 'deny'` refused (M14), and the limits (M18: whether they applied, why not, and which were hit)
  * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus the overlay diff once M4 exists).
  * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an overlay diff that cannot be read. The agent's own nonzero exit is returned as `exit`, never thrown.
  * @example
@@ -110,7 +115,7 @@ import { loadSecrets } from './secrets.js';
 export async function run({ proj, command, mode = 'auto', onAsk = null,
   onEvent = null, runtime = null, agent = 'agent', timeoutMs, heldBodyMaxBytes,
   allowLocal = [], floor = null, hosts = null, labels = null, unsafeTestOnly = null, stdout = null, stderr = null,
-  overlay = false, overlayIgnore, secrets = null, env = null }) {
+  overlay = false, overlayIgnore, secrets = null, env = null, limits, onLimits = null }) {
   if (typeof proj !== 'string' || !proj) throw new Error('run: proj must be a non-empty string');
   if (!fs.existsSync(proj)) throw new Error(`run: proj does not exist: ${proj}`);
   if (!Array.isArray(command) || !command.length) {
@@ -128,6 +133,12 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   // Short temp dir: agent socket paths inherit it and cap at ~108 chars.
   const rt = runtime ?? createRuntime();
   const audit = runtimePaths(rt).audit;
+  // M18: undefined means the defaults (safe by default), null means unlimited.
+  const wanted = limits === null ? null : resolveLimits(limits ?? {});
+  const probed = wanted ? await probeLimits() : { reason: 'not requested', noExpand: false };
+  const reason = probed.reason;
+  const applied = wanted && !reason ? wanted : null;
+  onLimits?.(applied ? { applied: true, limits: applied } : { applied: false, reason: /** @type {string} */ (reason) });
 
   // Outcomes are reported, never reconstructed: the queue's `onEvent`
   // builds the ask records in park order, for both channels alike.
@@ -168,6 +179,8 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   // sockets keep this process alive forever.
   /** @type {number} */
   let exit;
+  /** @type {import('./limits.js').LimitsHit} */
+  let hit = { memory: false, processes: 0 };
   let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]) };
   try {
     sock = proxy.addAgent(agent);
@@ -175,16 +188,24 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
       runtime: rt, agent, proj, command,
       socket: sock, caFile: proxy.caFile,
       overlay, overlayIgnore, maskDirs: labels?.dirs ?? [],
+      limits: applied, limitsNoExpand: probed.noExpand,
       env: { ...env, placeholders: Object.fromEntries(loaded.map((s) => [s.name, s.placeholder])) },
     });
     const out = stdout ?? process.stdout;
     const err = stderr ?? process.stderr;
     child.stdout?.on('data', (c) => { try { out.write(c); } catch {} });
     child.stderr?.on('data', (c) => { try { err.write(c); } catch {} });
-    exit = await new Promise((resolve, reject) => {
-      child.on('error', reject);
-      child.on('close', (code) => resolve(code ?? 1));
-    });
+    const unit = unitName(agent);
+    const watch = applied ? watchScope(child.pid, unit) : null;
+    try {
+      exit = await new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code ?? 1));
+      });
+    } finally {
+      const seen = await watch?.stop();
+      if (seen) hit = await readBack(unit, seen);
+    }
   } finally {
     // The sandbox is gone: end the agent's holds as client gone now, not
     // as 'proxy closing' if close() beats the sockets' async 'close'.
@@ -205,5 +226,6 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
       throw new Error(`run: overlay diff failed after exit ${exit}: ${err.message}`);
     }
   }
-  return { exit, asks: [...seen.values()], audit, diff, runtime: rt, hosts: hostsSeen };
+  return { exit, asks: [...seen.values()], audit, diff, runtime: rt, hosts: hostsSeen,
+    limits: { applied: applied !== null, ...(reason ? { reason } : {}), hit } };
 }

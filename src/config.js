@@ -99,6 +99,16 @@ const checkHosts = (/** @type {any} */ v) => {
   return null;
 };
 
+/** `limits` (M18): `{ memoryMB?, swapMB?, programs? }`, each a positive integer. @param {unknown} v @returns {string|null} */
+const checkLimits = (v) => {
+  if (!isObj(v)) return 'must be an object of { memoryMB?, swapMB?, programs? }';
+  for (const [k, n] of Object.entries(/** @type {Record<string, any>} */ (v))) {
+    if (k !== 'memoryMB' && k !== 'swapMB' && k !== 'programs') return `has unknown field "${k}"`;
+    if (!Number.isInteger(n) || n <= 0) return `limits.${k} must be a positive integer`;
+  }
+  return null;
+};
+
 /** Keys a profile may set; each reuses the validator of the same top-level key. */
 const PROFILE_KEYS = ['mode', 'hosts', 'secrets'];
 
@@ -134,6 +144,7 @@ const KEYS = {
   hosts: checkHosts,
   env: checkEnv,
   secrets: checkSecrets,
+  limits: checkLimits,
   profiles: checkProfiles,
 };
 
@@ -149,7 +160,7 @@ export function configPath(env = process.env) {
 }
 
 /**
- * @typedef {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }> }} Settings the effective settings of one run (`heldBodyMaxMB` absent means the library default)
+ * @typedef {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }>, limits?: { memoryMB?: number, swapMB?: number, programs?: number } }} Settings the effective settings of one run (`heldBodyMaxMB` absent means the library default)
  */
 
 /**

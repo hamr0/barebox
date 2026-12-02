@@ -8,6 +8,7 @@ import { join, relative, dirname, delimiter } from 'node:path';
 import { assertAgentName, hostNode, isInside, realPathOf, runtimePaths, usrLinks } from './runtime.js';
 import { assertOverlaySupport, setupOverlay } from './overlay.js';
 import { configPath } from './config.js';
+import { wrapSpawn } from './limits.js';
 
 // Locked drawers (relative to $HOME): masked wherever they exist — a folder
 // with an empty tmpfs, a file with /dev/null (bwrap cannot mount a tmpfs on
@@ -162,6 +163,8 @@ export function buildCaBundle(runtime, caFile) {
  * @param {string[]} [opts.maskDirs] extra folders hidden from the agent exactly like barebox's config dir (the `labels` folders: the agent must not read or rewrite a letter)
  * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; diff/commit/rollback address it as `runtimePaths(runtime).overlay(agent)`
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
+ * @param {import('./limits.js').Limits|null} [opts.limits] M18: when set, bwrap runs in a systemd user scope with these memory, swap and process limits (the caller checked the host can: see `probeLimits` in `src/limits.js`); default none
+ * @param {boolean} [opts.limitsNoExpand] the probe said systemd-run takes `--expand-environment=no`; pass it so the command's dollar signs are not expanded
  * @returns {import('node:child_process').ChildProcess} the bwrap child (stdio piped); `close` gives its exit code
  * @when Reach for this to HARNESS-ONLY start one sandboxed agent run: it creates the sandbox the agent lives in. It does not decide anything; combine with the proxy for the front door and the gate (M3) for policy. Pass overlay:true for a writable tracing-paper run (M4). The agent starts in the project dir.
  * @fails Throws synchronously on a missing/empty `runtime`, `agent`, `proj`, or `command`, on a bad agent name, on a non-integer `proxyPort`, on an over-long socket path, when `socket` disagrees with `<runtime>/socks/<agent>.sock`, when `runtime` IS `HOME`, the project dir, `/etc`, `/usr` or the bound Node install dir (its sockets could not be hidden from the agent), or with overlay on when the runtime sits inside the project or uncommitted changes linger. The child fails at runtime (nonzero exit) when `bwrap` or `socat` is missing inside, or when nothing listens on the agent socket.
@@ -171,7 +174,7 @@ export function buildCaBundle(runtime, caFile) {
  * await new Promise((r) => child.on("close", r)); // child.exitCode === 0
  */
 export function launch({ runtime, agent, proj, command, proxyPort = 3128,
-  extraEnv = {}, env = {}, socket = null, caFile = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath }) {
+  extraEnv = {}, env = {}, socket = null, caFile = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath, limits = null, limitsNoExpand = false }) {
   for (const [k, v] of Object.entries({ runtime, agent, proj })) {
     if (typeof v !== 'string' || !v) throw new Error(`launch: ${k} must be a non-empty string`);
   }
@@ -327,10 +330,14 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     `socat -lf /dev/null TCP-LISTEN:${door},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/sbx/agent.sock & ` +
     `ok=; for i in $(seq 1 50); do (echo > /dev/tcp/127.0.0.1/${door}) 2>/dev/null && { ok=1; break; }; sleep 0.1; done; ` +
     '[ -n "$ok" ] || exit 99; exec "$@"';
-  const child = spawn(bwrapBin(), [...args, '/usr/bin/bash', '-c', inner, 'bash', ...command],
-    // A clean spawn environment: bwrap's own pid-1 process keeps the environment it was started
-    // with (it is `/proc/1/environ` inside), so the host's must not be it.
-    { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } });
+  const bwrapArgs = [...args, '/usr/bin/bash', '-c', inner, 'bash', ...command];
+  // A clean spawn environment: bwrap's own pid-1 process keeps the environment it was started
+  // with (it is `/proc/1/environ` inside), so the host's must not be it. With limits the wrap
+  // (`env -i` between systemd-run and bwrap) keeps it clean too.
+  const w = limits
+    ? wrapSpawn({ agent, limits, bwrap: bwrapBin(), args: bwrapArgs, noExpand: limitsNoExpand })
+    : { cmd: bwrapBin(), args: bwrapArgs, env: { PATH: '/usr/bin:/bin' } };
+  const child = spawn(w.cmd, w.args, { stdio: ['ignore', 'pipe', 'pipe'], env: w.env });
   // No `.overlay` on the child: the tracing paper's address is one call,
   // `runtimePaths(runtime).overlay(agent)`, so there is nothing to keep in sync.
   return child;
