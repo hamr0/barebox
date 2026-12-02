@@ -23,3 +23,7 @@
 ## [2026-11-29] index-flat | 82 row(s) (7 product, 74 logs, 1 archive)
 ## [2026-11-30] index-flat | 84 row(s) (8 product, 75 logs, 1 archive)
 ## [2026-11-30] index-flat | 87 row(s) (8 product, 78 logs, 1 archive)
+## [2026-12-02] index-flat | 104 row(s) (8 product, 95 logs, 1 archive)
+## [2026-12-02] index-flat | 104 row(s) (8 product, 95 logs, 1 archive)
+## [2026-12-02] apply-reorg | moved 0, skipped 0, 0 oversized split candidate(s), 0 link(s) rewritten, 0 sync failure(s), 0 empty dir(s) removed, CLAUDE.md updated: true
+## [2026-12-02] reorg | discover+apply-reorg+lint over 98 doc(s), due reported
