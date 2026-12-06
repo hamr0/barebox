@@ -197,11 +197,12 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
     return dir;
   }
 
-  /** Start `sbx <args>`; its output is kept as it arrives. */
-  function sbx(args, { env = {}, cfg, cwd = proj } = {}) {
+  /** Start `sbx <args>`; its output is kept as it arrives. `group` makes sbx lead its own process
+   *  group, as a terminal's foreground job does, so `process.kill(-pid, sig)` is a terminal signal. */
+  function sbx(args, { env = {}, cfg, cwd = proj, group = false } = {}) {
     const t0 = Date.now();
     const child = spawn('node', [CLI, ...args], {
-      cwd, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: group,
       env: { ...process.env, HOME: home, TMPDIR: tmp, XDG_CONFIG_HOME: config(cfg), SBX_UNSAFE_TEST_ALLOW_LOOPBACK: '1', ...env },
     });
     let out = '', err = '';
@@ -324,6 +325,33 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
     assert.equal(meta.asksRefused, 1);
     assert.equal(meta.how, 'signal');
     assert.equal(await unitGone(r.child.pid), true);
+  });
+
+  it('a terminal Ctrl-C (SIGINT to the whole process group) runs the stop sequence', { timeout: 60000 }, async () => {
+    const mark = marker();
+    const r = sbx(['run', '--mode', 'ask', '--', 'bash', '-c',
+      `trap 'echo GOT_TERM; exit 7' TERM; curl -s -o /dev/null -w 'HTTP:%{http_code}\\n' --max-time 20 -X POST -d marker http://127.0.0.1:${up.port}/hold; echo CURLEXIT:$?; sleep ${mark} & wait`], { group: true });
+    await waitFor(() => /^ask h1 /m.test(r.out()), 'the ask to be held');
+    process.kill(-r.child.pid, 'SIGINT');
+    const end = await r.closed;
+    assert.equal(end.code, 130, r.err());
+    assert.match(r.out(), /^HTTP:403$/m, `the agent saw the refusal: ${r.out()}`);
+    assert.match(r.out(), /^CURLEXIT:0$/m);
+    assert.match(r.out(), /^GOT_TERM$/m, `the agent was stopped by sbx's TERM: ${r.out()}`);
+    assert.match(r.out(), /^done stopped by SIGINT \(agent exit 7\)$/m);
+    await assertEnded(r, { how: 'signal', mark });
+  });
+
+  it('a closed terminal (SIGHUP to the whole process group) runs the stop sequence', { timeout: 60000 }, async () => {
+    const mark = marker();
+    const r = sbx(['run', '--', 'bash', '-c', `trap 'echo GOT_TERM; exit 7' TERM; echo UP; sleep ${mark} & wait`], { group: true });
+    await waitFor(() => r.out().includes('UP'), 'the agent to start');
+    process.kill(-r.child.pid, 'SIGHUP');
+    const end = await r.closed;
+    assert.equal(end.code, 129, r.err());
+    assert.match(r.out(), /^GOT_TERM$/m, `the agent was stopped by sbx's TERM: ${r.out()}`);
+    assert.match(r.out(), /^done stopped by SIGHUP \(agent exit 7\)$/m);
+    await assertEnded(r, { how: 'signal', mark });
   });
 
   it('a normal exit writes the end line with how exit, and the live dir goes', { timeout: 60000 }, async () => {
