@@ -35,7 +35,8 @@ function canUnix() {
     s.listen(p, () => s.close(() => { try { rmSync(p); } catch {} resolve(true); }));
   });
 }
-const CAN_RUN = bwrapUsable() && await canUnix() && hasBin('socat') && hasBin('curl');
+const UNIX = await canUnix();
+const CAN_RUN = bwrapUsable() && UNIX && hasBin('socat') && hasBin('curl');
 const SKIP = CAN_RUN ? false : 'needs bwrap, unix sockets, socat and curl (not run in this sandbox)';
 
 async function waitFor(cond, what, timeoutMs = 20000) {
@@ -459,6 +460,21 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
       assert.match(r.err(), /^undo: no changes$/m);
     });
 
+    it('a normal run: no "could not start" line, boxError null (library and --json), the undo line still printed', { timeout: 60000 }, async () => {
+      const r = sbx(['run', '--overlay', '--json', '--', 'true']);
+      assert.equal((await r.closed).code, 0, r.err());
+      assert.doesNotMatch(r.err(), /could not start/);
+      const done = r.out().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.ev === 'done');
+      assert.equal(done.boxError, null);
+      const res = await run({ proj, command: ['true'], stdout: sink().stream, stderr: sink().stream });
+      assert.equal(res.boxError, null);
+      rmSync(res.kept, { recursive: true, force: true });
+      const plain = sbx(['run', '--overlay', '--', 'true']);
+      assert.equal((await plain.closed).code, 0, plain.err());
+      assert.match(plain.err(), /^undo: no changes$/m);
+      assert.doesNotMatch(plain.err(), /could not start/);
+    });
+
     it('without --overlay the project is read-only: the write fails, no undo layer, no undo line', { timeout: 60000 }, async () => {
       const r = sbx(['run', '--', 'bash', '-c', 'echo hi > new.txt; echo WRITE:$?']);
       assert.equal((await r.closed).code, 0, r.err());
@@ -546,6 +562,73 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
       rmSync(early.kept, { recursive: true, force: true });
     });
   });
+});
+
+// M19 part B: Ubuntu 24.04 refuses to start the box. A fake `bwrap` first on PATH prints bwrap's own refusal
+// and exits 1; the fake's absolute path is the one that runs, also when limits wrap it in systemd-run.
+describe('the box cannot start: bwrap says so (fake bwrap; needs unix sockets only)', { skip: UNIX ? false : 'needs unix sockets' }, () => {
+  const LINE = 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted';
+  let root, home, proj, tmp, shim, shimNoNl, n = 0;
+  before(() => {
+    root = mkdtempSync('/tmp/bb-m19b-');
+    home = join(root, 'home'); proj = join(root, 'proj'); tmp = join(root, 'tmp'); shim = join(root, 'shim'); shimNoNl = join(root, 'shim-nonl');
+    for (const d of [home, proj, tmp, shim, shimNoNl]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(shim, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\necho '${LINE}' >&2\nexit 1\n`);
+    chmodSync(join(shim, 'bwrap'), 0o755);
+    writeFileSync(join(shimNoNl, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\nprintf '%s' '${LINE}' >&2\nexit 1\n`);
+    chmodSync(join(shimNoNl, 'bwrap'), 0o755);
+  });
+  after(() => { rmSync(root, { recursive: true, force: true }); });
+
+  /** `sbx <args>` with the fake bwrap first on PATH; `userns` is the content of the restriction file (undefined: no such file). */
+  function sbxFake(args, userns, dir = shim) {
+    const cfgDir = join(root, `x${n++}`);
+    mkdirSync(join(cfgDir, 'barebox'), { recursive: true });
+    writeFileSync(join(cfgDir, 'barebox', 'config.json'), '{}');
+    const file = join(root, `userns${n}`);
+    if (userns !== undefined) writeFileSync(file, userns);
+    return new Promise((resolve, reject) => {
+      execFile('node', [CLI, ...args], {
+        cwd: proj, timeout: 40000,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: home, TMPDIR: tmp, XDG_CONFIG_HOME: cfgDir, SBX_UNSAFE_TEST_USERNS_FILE: file },
+      }, (e, stdout, stderr) => (e && typeof e.code !== 'number' ? reject(e) : resolve({ code: e ? e.code : 0, stdout, stderr })));
+    });
+  }
+  const AA = /^sbx: Ubuntu's AppArmor blocks unprivileged sandboxes here \(kernel\.apparmor_restrict_unprivileged_userns=1\); one-time fix: https:\/\/github\.com\/hamr0\/barebox\/blob\/main\/docs\/wiki\/guide\.md#ubuntu-2404$/m;
+
+  it('restriction reads 1: exit 1, the could-not-start line and the AppArmor line, no undo line with --overlay', { timeout: 60000 }, async () => {
+    const r = await sbxFake(['run', '--overlay', '--', 'true'], '1\n');
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stdout, /^done exit 1$/m);
+    assert.match(r.stderr, new RegExp(`^sbx: the sandbox could not start: ${LINE}$`, 'm'));
+    assert.match(r.stderr, AA);
+    assert.doesNotMatch(r.stderr, /^undo:/m);
+    assert.match(r.stderr, /^bwrap: loopback: Failed RTM_NEWADDR/m, 'bwrap\'s own line is still forwarded');
+  });
+
+  it('--json: the done event carries boxError; both lines stay on stderr', { timeout: 60000 }, async () => {
+    const r = await sbxFake(['run', '--json', '--', 'true'], '1');
+    assert.equal(r.code, 1, r.stderr);
+    const done = r.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.ev === 'done');
+    assert.equal(done.boxError, LINE);
+    assert.match(r.stderr, /^sbx: the sandbox could not start: /m);
+    assert.match(r.stderr, AA);
+  });
+
+  it('the line is the last thing written, with no newline at the end: still found when the box closes', { timeout: 60000 }, async () => {
+    const r = await sbxFake(['run', '--', 'true'], '0', shimNoNl);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, new RegExp(`^sbx: the sandbox could not start: ${LINE}$`, 'm'));
+  });
+
+  for (const [what, content] of [['reads 0', '0\n'], ['file is missing', undefined]]) {
+    it(`restriction ${what}: the could-not-start line, no AppArmor line`, { timeout: 60000 }, async () => {
+      const r = await sbxFake(['run', '--', 'true'], content);
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, new RegExp(`^sbx: the sandbox could not start: ${LINE}$`, 'm'));
+      assert.doesNotMatch(r.stderr, /AppArmor/);
+    });
+  }
 });
 
 /** An output sink the tests can read back. */

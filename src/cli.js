@@ -28,7 +28,8 @@
 // agent's own output goes to stderr there so the stream stays parseable. Without --json the same events print as
 // human-readable lines. The process exit code mirrors the agent's (usage
 // errors stay exit 2). SBX_UNSAFE_TEST_ALLOW_LOOPBACK=1 is a TEST-ONLY opt-in
-// (fixtures live on 127.0.0.1); production never sets it.
+// (fixtures live on 127.0.0.1); production never sets it. SBX_UNSAFE_TEST_USERNS_FILE is the same
+// kind of TEST-ONLY opt-in: it points the AppArmor-restriction read (`apparmorRestricted`) at a fixture file.
 //
 // sbx diff --run <kept dir> | --name <n> [--agent <name>] | commit (same, --skip-conflicts) | rollback
 // Reviews the M4 tracing paper of one run's kept dir (`--run`), or the newest of a name (`--name`):
@@ -422,6 +423,17 @@ async function run(args) {
 }
 
 /**
+ * Whether the kernel restricts unprivileged user namespaces through AppArmor (Ubuntu 24.04 and later). Read only, to word an error.
+ *
+ * @returns {boolean} true only when the setting reads `1`; a missing file or any error is false
+ */
+function apparmorRestricted() {
+  try {
+    return fs.readFileSync(process.env.SBX_UNSAFE_TEST_USERNS_FILE ?? '/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
+  } catch { return false; }
+}
+
+/**
  * The end line, in one place: how the run ended, what stays and where, and how to review it.
  * Printed once, for every way a run ends (the command exits, a limit kills it, a stop request).
  *
@@ -431,15 +443,21 @@ async function run(args) {
  */
 function endLines(result, { json, undo }) {
   const { exit, how, signal, kept, asksRefused } = result;
+  // The kernel refused to start the box: nothing of the agent ran. Said once, by this function (a stop by signal says only the stop).
+  const boxError = how === 'signal' ? null : result.boxError;
   const cleared = isInside(os.tmpdir(), kept);
   const review = `sbx diff --run ${shellQuote(kept)}`;
   if (json) {
-    out(JSON.stringify({ ev: 'done', exit, how, signal, kept, clearedOnReboot: cleared, asksRefused, changed: result.changed }));
+    out(JSON.stringify({ ev: 'done', exit, how, signal, kept, clearedOnReboot: cleared, asksRefused, changed: result.changed, boxError }));
     out(JSON.stringify({ ev: 'limits', ...result.limits }));
   } else {
     out(`done ${endText(result)}`);
     if (asksRefused) err(`${asksRefused} waiting ask(s) refused: sbx ended`);
     if (result.limits.applied) err(hitLine(result.limits.hit));
+  }
+  if (boxError) {
+    err(`sbx: the sandbox could not start: ${boxError}`);
+    if (apparmorRestricted()) err('sbx: Ubuntu\'s AppArmor blocks unprivileged sandboxes here (kernel.apparmor_restrict_unprivileged_userns=1); one-time fix: https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404');
   }
   const { allowed, refused } = result.hosts;
   if (json) {
@@ -448,7 +466,7 @@ function endLines(result, { json, undo }) {
     if (allowed.length) out(`hosts allowed this run (add to hosts.allow): ${JSON.stringify(allowed)}`);
     if (refused.length) out(`hosts refused (not in hosts.allow): ${JSON.stringify(refused)}`);
     err(`kept: ${kept}${cleared ? ' (cleared on reboot)' : ''}`);
-    if (undo) err(result.changed ? `undo: changes waiting — review with: ${review}` : 'undo: no changes');
+    if (undo && !boxError) err(result.changed ? `undo: changes waiting — review with: ${review}` : 'undo: no changes');
   }
 }
 

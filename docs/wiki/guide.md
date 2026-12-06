@@ -114,6 +114,41 @@ Each run has two folders. The **live** folder (a short `sbx-*` folder in the tem
 
 `sbx` cannot catch SIGKILL: if `sbx` itself is killed with `kill -9`, nothing is cleaned and no end line is printed.
 
+## Ubuntu 24.04
+
+On Ubuntu 24.04 every `sbx run` can fail before the agent starts. All you see is bwrap's own line and the end line:
+
+```
+bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+done exit 1
+```
+
+`sbx` also prints `sbx: the sandbox could not start: <that line>`, and, when the setting below reads 1, a pointer to this section. `--json` puts the same line in the done event as `boxError`. With `--overlay` there is no `undo:` line, since nothing ran.
+
+**Why.** Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns = 1` and ships no AppArmor profile for `bwrap`, so the kernel refuses the sandbox. The bubblewrap version does not matter for this (0.12.0 built from source fails the same way); it only decides whether `--overlay` works (needs 0.11.0 or newer, and 24.04's apt has 0.9.0).
+
+**One-time fix, for `bwrap` only.** Save this profile and load it:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+profile barebox-bwrap /usr/{local/,}bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/barebox-bwrap>
+}
+```
+
+```
+sudo tee /etc/apparmor.d/barebox-bwrap   # paste the profile, then Ctrl-D
+sudo apparmor_parser -r /etc/apparmor.d/barebox-bwrap
+```
+
+**Quick alternative, for the whole system.** `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This turns the protection off for every program, and it does not survive a reboot unless you write it to a file in `/etc/sysctl.d`.
+
+**Ubuntu 26.04 needs nothing.** It sets the same value 1 but ships a profile for `/usr/bin/bwrap`, so apt's bwrap 0.11.1 works as is. Do NOT add the profile above there: it breaks apt's bwrap.
+
+**What was tested.** On GitHub's `ubuntu-24.04` runner, with the setting still 1, this profile made apt's bwrap 0.9.0 and a 0.12.0 in `/usr/local/bin` run plain, and the 0.12.0 run with `--overlay`. Not tested: a desktop 24.04, a reboot, a real agent. barebox never changes AppArmor or sysctls itself.
+
 ## File changes: the undo layer
 
 Without `--overlay` the project is read-only to the agent. With it, the agent's file writes land on a layer above your project, in the run's kept folder. The end line says `undo: changes waiting` or `undo: no changes` (it only checks; the list is `sbx diff`). When the run ends:

@@ -214,6 +214,24 @@ Need: Ubuntu is the most common developer Linux and the hardest barebox setup. C
 
 Plan: a throwaway branch with a workflow on GitHub's `ubuntu-24.04` and `ubuntu-latest` runners, with none of CI's workarounds: install barebox from npm, `sbx run` a plain request, record every error verbatim; then with apt's bwrap only (no overlay). The same way the M18 runner probe was done.
 
+Probe result (Dec 6, run 47693940859, branch `probe-ubuntu` at plan-m19 2212b85 plus one workflow file; logs read by the orchestrator). Both runners: passwordless sudo, systemd user session running with Linger=yes (limits applied), `kernel.apparmor_restrict_unprivileged_userns = 1`, node 22 from setup-node.
+
+- **ubuntu-24.04** (24.04.5 LTS, kernel AppArmor restriction on, apt bubblewrap 0.9.0, not preinstalled): with no fix, raw bwrap and every `sbx run` fail with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`; `sbx` prints that bwrap line and `done exit 1`, with nothing saying why or what to do (npm 0.17.0 and this branch alike). `--overlay` is refused clearly before start: `run failed: the overlay needs bubblewrap >= 0.11.0 (found 0.9.0): upgrade bubblewrap, or run without --overlay`. After `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, a plain run works (`HTTP 200`, `done exit 0`); `--overlay` is still refused with the same clear line.
+- **ubuntu-latest** (26.04.1 LTS, same restriction value 1, apt bubblewrap 0.11.1 already installed): everything works with no fix, `--overlay` included (`HTTP 200`, `undo: no changes`). Why the restriction does not bite there (likely an AppArmor profile shipped for bwrap) is not yet checked.
+- Ctrl-C equivalent (`kill -INT` on `sbx`) on 26.04: `sbx` exited 130; the agent's own lines were not captured (the runner's bash runs with `-e`, so the step ended at `wait`). On 24.04 the box never started.
+- Probe flaw for a rerun: GitHub's `shell: bash` is `bash -e`, so each step stopped at its first failing command and some RESULT lines are missing; the error text itself is in the log.
+
+Probe 2 and 3 (Dec 6, runs 47695135506 and 47695289756, no `-e`; the local branch `probe-ubuntu` keeps the workflow, the remote branch is deleted). The question: does the latest bubblewrap fix it, and what does?
+
+- **Why 26.04 works**: Ubuntu 26.04 ships `/etc/apparmor.d/bwrap-userns-restrict` (`profile bwrap /usr/bin/bwrap`), which lets that one path create user namespaces. 24.04 ships no bwrap profile.
+- **The latest bubblewrap alone does not fix it.** bwrap 0.12.0 built from source into `/usr/local/bin` (barebox finds bwrap on PATH, `src/launcher.js:105`, so it used it) failed on both runners with the same `RTM_NEWADDR: Operation not permitted`, on 26.04 too, because Ubuntu's profile names `/usr/bin/bwrap` only. So it is the AppArmor rule, not the version; the version only decides `--overlay` (0.11.0 or newer).
+- **A narrow AppArmor profile fixes 24.04 with the protection left on** (`apparmor_restrict_unprivileged_userns` still 1): `profile barebox-bwrap /usr/{local/,}bin/bwrap flags=(unconfined) { userns, }` loaded with `sudo apparmor_parser -r`. Then apt's 0.9.0 ran a plain `sbx run` (HTTP 200), and 0.12.0 in `/usr/local/bin` ran plain and `--overlay` (HTTP 200).
+- **That profile must not be loaded on 26.04**: it took `/usr/bin/bwrap` away from Ubuntu's own profile there, and apt's bwrap then failed again. On 26.04 the right setup is none (apt's 0.11.1).
+- Ctrl-C equivalent on both runners, latest code: `sbx: stopping the agent ...`, `GOT_TERM`, `done stopped by SIGINT (agent exit 7)`, exit 130.
+- Small: when the box fails to start under `--overlay`, the end line still prints `undo: no changes` after `done exit 1`.
+
+Proposed (user, Dec 6: "state as known limitations since it's not all Ubuntu and fail loud with reason"): a known limitation, not a setup barebox performs. Docs: Ubuntu 24.04 needs a one-time root step (the narrow profile, or the system-wide sysctl as the quick alternative), and `--overlay` there needs bwrap 0.11.0 or newer from outside apt; 26.04 needs nothing. Code: when the box fails before the agent starts and the AppArmor restriction is on, `sbx` says so in plain words and points to the guide.
+
 Open questions:
 
 5. What a user may be told to run. Recommended: messages and README lines only (barebox never changes AppArmor or sysctls; that needs root).

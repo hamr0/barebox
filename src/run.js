@@ -39,6 +39,8 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
 // How long the agent gets after SIGTERM before SIGKILL, and how long a refused ask's answer gets to reach the agent first.
 const GRACE_MS = 5000;
 const REFUSAL_READ_MS = 150;
+// bwrap's own line when the kernel or AppArmor refuses to start the box (`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`).
+const BOX_ERROR = /^bwrap: .*(Operation not permitted|Permission denied)$/;
 
 /**
  * How a run ended, in words: the first half of the end line.
@@ -159,7 +161,7 @@ function signalAll(pids, sig) {
  * @param {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [opts.limits] M18 size limits; see {@link RunOptions}
  * @param {((info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void)|null} [opts.onLimits] called once before the sandbox starts; see {@link RunOptions}
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
- * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14), and the limits (M18: whether they applied, why not, and which were hit)
+ * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit }, boxError: string|null }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14), the limits (M18: whether they applied, why not, and which were hit), and `boxError` (the first `bwrap: ... Operation not permitted` or `Permission denied` line the box wrote to stderr, else null: the kernel or AppArmor refused to start the sandbox, so nothing of the agent ran; the stderr you get is not changed)
  * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus whether the undo layer changed).
  * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an undo layer that cannot be read at the end. The agent's own nonzero exit is returned as `exit`, never thrown.
  * @example
@@ -252,6 +254,8 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   let stopping = null;
   let asksRefused = 0;
   let graceMs = 0;
+  /** The first line bwrap itself wrote that says the kernel refused to start the box (the Ubuntu 24.04 AppArmor case). @type {string|null} */
+  let boxError = null;
   /** @type {import('./limits.js').LimitsHit} */
   let hit = { memory: false, processes: 0 };
   let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]) };
@@ -275,11 +279,20 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
       const out = stdout ?? process.stdout;
       const err = stderr ?? process.stderr;
       child.stdout?.on('data', (c) => { try { out.write(c); } catch {} });
-      child.stderr?.on('data', (c) => { try { err.write(c); } catch {} });
+      // The forwarding is unchanged; each complete line is also checked once for bwrap's own refusal.
+      let errTail = '';
+      const spot = (line) => { if (boxError === null && BOX_ERROR.test(line)) boxError = line; };
+      child.stderr?.on('data', (c) => {
+        try { err.write(c); } catch {}
+        if (boxError !== null) return;
+        const lines = (errTail + c).split('\n');
+        errTail = (lines.pop() ?? '').slice(-1024);
+        lines.forEach(spot);
+      });
       // One promise for the child's end, made at once: a stop that waits for it later cannot miss the event.
       const ended = new Promise((resolve, reject) => {
         child.on('error', reject);
-        child.on('close', (code) => resolve(code ?? 1));
+        child.on('close', (code) => { spot(errTail); resolve(code ?? 1); });
       });
       const unit = unitName(agent);
       const watch = applied ? watchScope(child.pid, unit) : null;
@@ -341,6 +354,6 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
     }
   }
   return { exit: exit ?? 1, how, signal: how === 'signal' ? stoppedBy() : null, graceMs, asksRefused,
-    asks: [...seen.values()], audit, changed, runtime: rt, kept: keep, hosts: hostsSeen,
+    asks: [...seen.values()], audit, changed, boxError, runtime: rt, kept: keep, hosts: hostsSeen,
     limits: { applied: applied !== null, ...(reason ? { reason } : {}), hit } };
 }
