@@ -232,6 +232,8 @@ Probe 2 and 3 (Dec 6, runs 47695135506 and 47695289756, no `-e`; the local branc
 
 Proposed (user, Dec 6: "state as known limitations since it's not all Ubuntu and fail loud with reason"): a known limitation, not a setup barebox performs. Docs: Ubuntu 24.04 needs a one-time root step (the narrow profile, or the system-wide sysctl as the quick alternative), and `--overlay` there needs bwrap 0.11.0 or newer from outside apt; 26.04 needs nothing. Code: when the box fails before the agent starts and the AppArmor restriction is on, `sbx` says so in plain words and points to the guide.
 
+Built (Dec 6, 51539c0, brief `docs/logs/m19-ubuntu-brief.md`): `run()` returns `boxError` (bwrap's own refusal line, else null); `sbx` prints `sbx: the sandbox could not start: <line>`, adds the AppArmor line with the guide URL when the restriction reads 1, and drops the `undo:` line after a failed start; `--json` done carries `boxError`; guide section "Ubuntu 24.04", README pointer. Five orchestrator mutations (detector, AppArmor line, AppArmor read, undo skip, last line without newline) each turned a test red. Gate at 51539c0 (orchestrator, real shell, 21:16-21:26 UTC, load 17-18): full suite 840/840 three times, 0 fail, 0 skipped, no unit left; typecheck, build:types, build:primitives, check:primitives exit 0.
+
 Open questions:
 
 5. What a user may be told to run. Recommended: messages and README lines only (barebox never changes AppArmor or sysctls; that needs root).
