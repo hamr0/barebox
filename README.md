@@ -35,8 +35,8 @@
 ```
 npm install -g barebox
 sbx run -- claude -p "your task"       # auto mode: reads pass, sends ask (the agent gets no terminal, so -p)
-sbx run --mode ask --overlay -- node agent.js
-sbx diff && sbx commit                 # keep the file changes, or: sbx rollback
+sbx run --mode ask --overlay -- node agent.js   # --overlay: file writes land on an undo layer
+sbx diff --run <kept dir> && sbx commit --run <kept dir>   # keep the changes, or: sbx rollback --run <kept dir>
 ```
 
 ## Modes

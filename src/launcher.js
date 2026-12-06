@@ -161,7 +161,8 @@ export function buildCaBundle(runtime, caFile) {
  * @param {string|null} [opts.caFile] barebox CA cert path (from `proxy.caFile`); when set, the sandbox trusts it for HTTPS alongside the system roots
  * @param {string} [opts.nodeExec] the node executable to run inside (default: this process's `process.execPath`). The install is a `bin/` layout's parent dir (npm and global CLIs live there) or, for any other layout, the exec's own dir. It is bound read-only with the exec's dir first on the inside PATH, unless already visible there (under `/usr`, `$HOME` or the project). Never bound when it is `/`, `$HOME` or above it: then it is not on PATH either (see `hostNode` in `src/runtime.js`). A runtime or project under the install is masked or mounted over it, so the bind never exposes either
  * @param {string[]} [opts.maskDirs] extra folders hidden from the agent exactly like barebox's config dir (the `labels` folders: the agent must not read or rewrite a letter)
- * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; diff/commit/rollback address it as `runtimePaths(runtime).overlay(agent)`
+ * @param {string|null} [opts.kept] the run's kept dir (M19: the audit and the undo layer; default the runtime dir). The overlay upper lives here, and it is masked from the sandbox wherever it shows through the home or project binds, as the runtime dir is
+ * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; diff/commit/rollback address it as `runtimePaths(kept ?? runtime).overlay(agent)`
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
  * @param {import('./limits.js').Limits|null} [opts.limits] M18: when set, bwrap runs in a systemd user scope with these memory, swap and process limits (the caller checked the host can: see `probeLimits` in `src/limits.js`); default none
  * @param {boolean} [opts.limitsNoExpand] the probe said systemd-run takes `--expand-environment=no`; pass it so the command's dollar signs are not expanded
@@ -174,7 +175,7 @@ export function buildCaBundle(runtime, caFile) {
  * await new Promise((r) => child.on("close", r)); // child.exitCode === 0
  */
 export function launch({ runtime, agent, proj, command, proxyPort = 3128,
-  extraEnv = {}, env = {}, socket = null, caFile = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath, limits = null, limitsNoExpand = false }) {
+  extraEnv = {}, env = {}, socket = null, caFile = null, kept = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath, limits = null, limitsNoExpand = false }) {
   for (const [k, v] of Object.entries({ runtime, agent, proj })) {
     if (typeof v !== 'string' || !v) throw new Error(`launch: ${k} must be a non-empty string`);
   }
@@ -189,6 +190,7 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   const sock = socket ?? expected;
   if (sock !== expected) throw new Error(`launch: socket ${sock} disagrees with ${expected}`);
   mkdirSync(dirname(expected), { recursive: true });
+  const keptRoot = kept ?? runtime;
   /** @type {{upper: string, work: string} | null} */
   let ov = null;
   if (overlay) {
@@ -196,10 +198,10 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     // The upper/work dirs live under the runtime: a runtime inside the
     // project would put them inside their own lower, which overlayfs
     // forbids — so that layout throws here, before anything is snapshotted.
-    if (isInside(proj, runtime)) {
+    if (isInside(proj, keptRoot)) {
       throw new Error('launch: runtime must not be inside the project dir when overlay is on (the upper would sit inside its own lower)');
     }
-    ov = setupOverlay({ runtime, agent, proj, ignore: overlayIgnore });
+    ov = setupOverlay({ runtime: keptRoot, agent, proj, ignore: overlayIgnore });
   }
   const home = process.env.HOME || '/root';
   // A Node outside /usr and $HOME (nvm, a CI toolcache) is bound read-only too, so the host's
@@ -277,10 +279,13 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     // Mask the sandbox-visible spelling join(root, relative(realRoot, realRt)):
     // where nothing is a symlink this IS the lexical path, so no separate
     // lexical mask is needed.
-    for (const [realBase, baseSpelling] of bases) {
-      if (isInside(realBase, realRt)) {
-        const m = join(baseSpelling, relative(realBase, realRt));
-        if (!args.includes(m)) args.push('--tmpfs', m);
+    // The kept dir (audit, undo layer) is masked the same way, wherever it shows through.
+    for (const realDir of keptRoot === runtime ? [realRt] : [realRt, realPathOf(join(keptRoot))]) {
+      for (const [realBase, baseSpelling] of bases) {
+        if (isInside(realBase, realDir)) {
+          const m = join(baseSpelling, relative(realBase, realDir));
+          if (!args.includes(m)) args.push('--tmpfs', m);
+        }
       }
     }
   }

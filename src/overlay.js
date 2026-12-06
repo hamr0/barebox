@@ -41,7 +41,7 @@ const OVERLAY_MIN_BWRAP = [0, 11, 0];
  * Judge `bwrap --version` output for overlay support: `--overlay-src` / `--overlay` exist from bubblewrap 0.11.0.
  *
  * @param {string} versionOutput text printed by `bwrap --version` (for example `bubblewrap 0.12.0`)
- * @returns {Error|null} null when the version is at least 0.11.0, otherwise the refusal to throw (unparseable output counts as `unknown`)
+ * @returns {(Error & { found?: string })|null} null when the version is at least 0.11.0, otherwise the refusal to throw, its `found` the version text (unparseable output counts as `unknown`)
  * @fails Never throws; returns the error instead.
  */
 export function overlaySupportError(versionOutput) {
@@ -53,10 +53,11 @@ export function overlaySupportError(versionOutput) {
         : v[2] >= OVERLAY_MIN_BWRAP[2];
     if (ok) return null;
   }
-  return new Error(`the overlay needs bubblewrap >= 0.11.0 (found ${m ? m.slice(1).filter((x) => x !== undefined).join('.') : 'unknown'}): upgrade bubblewrap, or run without --overlay`);
+  const found = m ? m.slice(1).filter((x) => x !== undefined).join('.') : 'unknown';
+  return Object.assign(new Error(`the overlay needs bubblewrap >= 0.11.0 (found ${found}): upgrade bubblewrap, or run without --overlay`), { found });
 }
 
-/** @type {Error|null|undefined} */
+/** @type {(Error & { found?: string })|null|undefined} */
 let overlaySupport;
 
 /**
@@ -330,7 +331,7 @@ function refuseLeftover(proj, op) {
 }
 
 /** True when the upper holds no visible entry: one shallow `readdir`, no recursion, no hashing. Any top-level name that is neither ignored nor a commit folder counts. Throws when the upper itself cannot be read, like the walk it replaces. */
-function upperIsEmpty(upper, ignore) {
+export function upperIsEmpty(upper, ignore) {
   for (const name of readdirSync(upper)) {
     if (isIgnored(name, ignore) || isCommitDir(name)) continue;
     return false;

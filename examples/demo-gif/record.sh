@@ -18,6 +18,8 @@ ANSWERS=(${ANSWERS:-y y n -})   # `-` = type nothing (overridable: the self-chec
 
 B='' D='' R='' G='' X=''
 rtdir() { echo "$TMPDIR/sbx-$(id -u)/$1"; }
+# The audit sits in the kept dir the run printed on its own `kept:` line ($KEPT_FILE holds it).
+auditof() { echo "$(cat "$KEPT_FILE")/gate.jsonl"; }
 
 # audit_state <gate.jsonl> -> one line per ?step=N: `N held|free allow|deny reason-key rule`
 # reason-key: the verdict's reason text with spaces turned to _ (`-` when none).
@@ -67,7 +69,9 @@ if [[ ${1:-} == --inner ]]; then # runs inside the recorded pty
   mkdir -p "$ROOT/proj"; cd "$ROOT/proj" || exit 1
   node "$REPO/src/cli.js" run --name gif --mode auto --hold 8 -- bash -c "$(cat "$HERE/agent.sh")"
   echo
-  live_summary "$(rtdir gif)/gate.jsonl"
+  KEPT_FILE=$OUT/kept
+  grep -ao 'kept: [^[:cntrl:] ]*' "$OUT/take.log" | tail -1 | cut -c7- >"$KEPT_FILE"
+  live_summary "$(auditof)"
   exit 0
 fi
 
@@ -121,7 +125,9 @@ script -q -f -T "$OUT/take.timing" -O "$LOG" -c "bash $HERE/record.sh --inner $O
 SRC=$?
 END=$(date +%s.%N)
 kill "$FEEDPID" 2>/dev/null; FEEDPID=""
-cp "$(rtdir gif)/gate.jsonl" "$OUT/gate.jsonl" 2>/dev/null
+KEPT_FILE=$OUT/kept
+grep -ao 'kept: [^[:cntrl:] ]*' "$LOG" | tail -1 | cut -c7- >"$KEPT_FILE"
+cp "$(auditof)" "$OUT/gate.jsonl" 2>/dev/null
 # script adds a "Script started" header line and a "Script done" footer to the log; the timing
 # file counts neither. Cut both so take.log holds exactly the bytes the timing file times.
 TBYTES=$(awk '{ s += $2 } END { print s + 0 }' "$OUT/take.timing")

@@ -150,6 +150,29 @@ describe('mount order for a project under $HOME (no sandbox needed)', () => {
     }
   });
 
+  it('M19: a kept dir under $HOME is masked after the project mount; one outside every bound root adds no mask', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bb-mk-'));
+    try {
+      const home = join(root, 'home');
+      const proj = join(root, 'proj');
+      const rt = join(root, 'rt');
+      const kept = join(home, 'runs', 'agent-default-20261206T0904Z-3f2a');
+      const outside = join(root, 'elsewhere', 'agent-default-20261206T0904Z-3f2a');
+      for (const d of [home, proj, rt, kept, outside]) mkdirSync(d, { recursive: true });
+      process.env.HOME = home;
+      const args = await launchArgs({ runtime: rt, kept, agent: 'mk', proj, command: ['true'], overlay: true });
+      const mask = idxOf(args, '--tmpfs', kept);
+      assert.ok(mask >= 0, `the kept dir is not masked in ${args.join(' ')}`);
+      assert.ok(mask > idxOf(args, '--overlay-src', proj), 'the mask lands after the project mount');
+      assert.equal(args[args.indexOf('--overlay') + 1], join(kept, 'overlay', 'mk', 'upper'), 'the undo layer upper lives in the kept dir');
+      const outArgs = await launchArgs({ runtime: rt, kept: outside, agent: 'mk', proj, command: ['true'] });
+      assert.equal(idxOf(outArgs, '--tmpfs', outside), -1, 'nothing to hide: it is not bound in');
+    } finally {
+      process.env.HOME = savedHome;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('no overlay: $HOME read-only lands before the project read-only bind', async () => {
     const root = mkdtempSync(join(tmpdir(), 'bb-mo-'));
     try {
@@ -1128,7 +1151,7 @@ describe('sbx run says when it will not expose Node (needs bwrap)', { skip: NEED
       const copy = join(bin, 'node');
       copyFileSync(process.execPath, copy); chmodSync(copy, 0o755);
       const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js');
-      const env = { PATH: process.env.PATH, HOME: home, SBX_RUNTIME: mkdtempSync(join(tmpdir(), 'bb-nnt-')) };
+      const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, SBX_RUNTIME: mkdtempSync(join(tmpdir(), 'bb-nnt-')) };
       const r = await new Promise((resolve) => {
         execFile(copy, [cli, 'run', '--', 'true'],
           { cwd: proj, encoding: 'utf8', timeout: 45000, env },
@@ -1153,7 +1176,7 @@ describe('the host node runs inside (needs bwrap)', { skip: NEED_SANDBOX }, () =
       copyFileSync(process.execPath, copy);
       chmodSync(copy, 0o755);
       const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js');
-      const env = { PATH: process.env.PATH, HOME: home, SBX_RUNTIME: mkdtempSync(join(tmpdir(), 'bb-nrt-')) };
+      const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, SBX_RUNTIME: mkdtempSync(join(tmpdir(), 'bb-nrt-')) };
       const r = await new Promise((resolve) => {
         execFile(copy, [cli, 'run', '--', 'node', '-e', 'console.log(process.execPath)'],
           { cwd: proj, encoding: 'utf8', timeout: 45000, env },

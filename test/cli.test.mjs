@@ -36,7 +36,14 @@ describe('sbx --name on a sandbox that never ran', () => {
   const root = mkdtempSync('/tmp/bb-nn-');
   after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root };
-  for (const args of [['pending'], ['approve', 'h1'], ['diff']]) {
+  it('diff --name typo exits 1 with "no run of sandbox", creates nothing', async () => {
+    const err = await execA('node', [CLI, 'diff', '--name', 'typo'], { encoding: 'utf8', env }).then(() => null, (e) => e);
+    assert.ok(err, 'must fail');
+    assert.equal(err.code, 1, err.stderr);
+    assert.match(err.stderr, /^no run of sandbox typo with an undo layer under \S+barebox-\d+ \(start one with 'sbx run --name typo -- …'\)/);
+    assert.equal(readdirSync(root).length, 0, 'a typo makes no dir');
+  });
+  for (const args of [['pending'], ['approve', 'h1']]) {
     it(`${args[0]} --name typo exits 1 with "no sandbox named", creates nothing`, async () => {
       const err = await execA('node', [CLI, ...args, '--name', 'typo'], { encoding: 'utf8', env }).then(() => null, (e) => e);
       assert.ok(err, 'must fail');
@@ -422,7 +429,7 @@ describe('sbx run usage (no sandbox needed)', () => {
   it('diff with no overlay writes nothing on stdout (exit 1)', async () => {
     const rt = mkdtempSync(join(tmpdir(), 'bb-c-noov-'));
     try {
-      const err = await runCli(['diff'], { SBX_RUNTIME: rt }).then(() => null, (e) => e);
+      const err = await runCli(['diff', '--run', rt]).then(() => null, (e) => e);
       assert.equal(err?.code, 1);
       assert.equal(err.stdout, '', 'no-overlay writes nothing on stdout');
       assert.match(err.stderr, /no overlay/);
@@ -535,7 +542,11 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
     assert.equal(lines[1].ev, 'ask');
     assert.match(lines[1].url, /\/hold/);
     assert.deepEqual(lines[2], { ev: 'decided', id, decision: 'allow' });
-    assert.deepEqual(lines[3], { ev: 'done', exit: 3 });
+    assert.equal(lines[3].ev, 'done');
+    assert.equal(lines[3].exit, 3);
+    assert.equal(lines[3].how, 'exit');
+    assert.equal(lines[3].signal, null);
+    assert.match(lines[3].kept, /barebox-\d+\/agent-default-\d{8}T\d{4}Z-[0-9a-f]{4}$/);
     assert.equal(lines[4].ev, 'limits');
   });
 
@@ -585,35 +596,49 @@ describe('sbx run sandboxed (needs bwrap+unix+socat+curl)', () => {
   });
 
   // 6.1: every line `sbx` prints goes through one sanitizer. The agent
-  // leaves an ESC + U+202E dir holding a non-UTF-8 file; the overlay
-  // refusal names that dir, so the `run failed:` line would carry raw
-  // terminal control without the `out`/`err` printers.
+  // leaves an ESC + U+202E dir holding a non-UTF-8 file. The run itself now
+  // ends cleanly (no full diff at the end); `sbx diff --run <kept>` refuses
+  // that name, and its output (and the run's) must carry no raw terminal control.
   const EVIL_SH = 'd=$(printf "ev\\033[2K\\033[1Ail\\xe2\\x80\\xaeX"); mkdir "$d"; ' +
     'touch "$d/$(printf "\\xff\\xfe")"';
   const assertClean = (combined, where) => {
-    assert.match(combined, /run failed/, `the refusal surfaces (${where})`);
-    assert.doesNotMatch(combined, /[ -	-]/,
+    assert.doesNotMatch(combined, /[\x00-\x08\x0b-\x1f\x7f]/,
       `no C0 control bytes incl. ESC reach the terminal (${where})`);
     assert.ok(!combined.includes('\u202e'), `no bidi override reaches the terminal (${where})`);
   };
+  const diffKept = async (kept) => {
+    const e = await execA('node', [CLI, 'diff', '--run', kept],
+      { encoding: 'latin1', env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config') } })
+      .then(() => null, (x) => x);
+    assert.ok(e, 'sbx diff refuses the bad name');
+    assert.match(e.stdout + e.stderr, /./, 'it says something');
+    return e.stdout + e.stderr;
+  };
 
-  it('run --overlay sanitizes agent-chosen bytes on the failure line', { timeout: 120000 }, async (t) => {
+  it('run --overlay sanitizes agent-chosen bytes; sbx diff --run refuses the name cleanly', { timeout: 120000 }, async (t) => {
     if (skipIfBlocked(t)) return;
     const r = spawnRun(['--overlay'], ['bash', '-c', EVIL_SH]);
     const code = await r.closed;
-    assert.equal(code, 1, `out=${r.out()} err=${r.err()}`);
-    assertClean(r.out() + r.err(), 'plain');
+    assert.equal(code, 0, `out=${r.out()} err=${r.err()}`);
+    assertClean(r.out() + r.err(), 'plain run');
+    const m = /sbx diff --run '?([^'\s]+)'?/.exec(r.out() + r.err());
+    assert.ok(m, `the end line names the kept dir: ${r.out()}`);
+    assertClean(await diffKept(m[1]), 'plain diff');
   });
 
-  it('run --overlay --json sanitizes agent-chosen bytes on the failure line', { timeout: 120000 }, async (t) => {
+  it('run --overlay --json sanitizes agent-chosen bytes; sbx diff --run refuses the name cleanly', { timeout: 120000 }, async (t) => {
     if (skipIfBlocked(t)) return;
     const r = spawnRun(['--overlay', '--json'], ['bash', '-c', EVIL_SH]);
     const code = await r.closed;
-    assert.equal(code, 1, `out=${r.out()} err=${r.err()}`);
-    assertClean(r.out() + r.err(), 'json');
+    assert.equal(code, 0, `out=${r.out()} err=${r.err()}`);
+    assertClean(r.out() + r.err(), 'json run');
+    let kept;
     for (const line of r.out().trim().split('\n').filter(Boolean)) {
-      JSON.parse(line); // stdout stays parseable JSON lines
+      const o = JSON.parse(line); // stdout stays parseable JSON lines
+      if (o.ev === 'done') kept = o.kept;
     }
+    assert.ok(kept, 'done line carries kept');
+    assertClean(await diffKept(kept), 'json diff');
   });
 
   it('a second sbx run on one SBX_RUNTIME is refused; the first hold stays approvable', { timeout: 120000 }, async (t) => {

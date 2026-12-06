@@ -136,6 +136,8 @@ const KEYS = {
   mode: (v) => (MODES.includes(v) ? null : `must be one of ${MODES.join(', ')}`),
   holdTimeoutSec: (v) => (v === 'never' || (Number.isInteger(v) && v > 0)
     ? null : 'must be a positive integer or "never"'),
+  runsDir: (v) => (typeof v === 'string' && (path.isAbsolute(v) || v.startsWith('~/')) && v.length > 2 && !v.includes('\0')
+    ? null : 'must be an absolute path, or a path starting with "~/"'),
   heldBodyMaxMB: (v) => (Number.isInteger(v) && v > 0 ? null : 'must be a positive integer'),
   localLlm: (v) => (Array.isArray(v) && v.every(isHostPort)
     ? null : 'must be an array of "host:port" strings (port 1-65535)'),
@@ -164,7 +166,7 @@ export function configPath(env = process.env) {
 }
 
 /**
- * @typedef {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }>, limits?: { memoryMB?: number, swapMB?: number, programs?: number } }} Settings the effective settings of one run (`heldBodyMaxMB` absent means the library default)
+ * @typedef {{ mode: string, holdTimeoutSec?: number|string, localLlm: string[], labels: string[], tenants: Record<string, string[]>, heldBodyMaxMB?: number, runsDir?: string, floor?: { pay?: string[], send?: string[] }, hosts?: { allow?: string[], deny?: string[], unknown?: 'ask'|'deny' }, env?: { pass?: string[], set?: Record<string, string> }, secrets?: Record<string, { fromEnv?: string, value?: string, hosts: string[] }>, limits?: { memoryMB?: number, swapMB?: number, programs?: number } }} Settings the effective settings of one run (`heldBodyMaxMB` absent means the library default)
  */
 
 /**

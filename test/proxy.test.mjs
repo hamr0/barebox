@@ -1101,7 +1101,7 @@ describe('holds', () => {
     hp = null;
     // Parked client got an answer (deny), the queue is empty, the port is shut.
     const out = await p.then((r) => r.stdout, (e) => `CURL-FAILED:${e.code}`);
-    assert.match(out, /denied: proxy closing/);
+    assert.match(out, /denied: sbx ended/);
     await assert.rejects(netReady(hport), /ECONNREFUSED/, 'port must refuse after close');
     idle.destroy();
   });
@@ -1437,7 +1437,7 @@ describe('holds', () => {
         for (const r of rs) {
           const out = await Promise.race([r.res, r.closed]);
           assert.equal(out.status, 403);
-          assert.match(out.body, /denied: proxy closing/);
+          assert.match(out.body, /denied: sbx ended/);
         }
       } finally { await finish(); }
     });

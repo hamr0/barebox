@@ -1105,16 +1105,15 @@ describe('M4 rework cases 1E (needs bwrap)', { skip: BWRAP_OK ? false : BWRAP_SK
       ...ov, lower: proj,
       script: 'touch "$M/' + evilCtl + '" && echo bidi > "$M/' + evilBidi + '"',
     });
-    const env = { SBX_RUNTIME: rt };
     for (const cmd of [['diff', '--agent', 'e11'], ['commit', '--agent', 'e11']]) {
-      const out = (await sbx(cmd, env)).stdout;
+      const out = (await sbx([...cmd, '--run', rt])).stdout;
       assert.ok(!out.includes(ESC), cmd + ' prints no escape bytes');
       assert.ok(!out.includes(CR), cmd + ' prints no carriage returns');
       assert.ok(!out.includes(BIDI_BYTES), cmd + ' prints no bidi controls');
     }
     // The commit above pressed the evil names down; a fresh one checks rollback too.
     agentWrite({ ...ov, lower: proj, script: 'echo again > "$M/' + evilBidi + '.2"' });
-    const rb = (await sbx(['rollback', '--agent', 'e11'], env)).stdout;
+    const rb = (await sbx(['rollback', '--agent', 'e11', '--run', rt])).stdout;
     assert.ok(!rb.includes(ESC) && !rb.includes(CR) && !rb.includes(BIDI_BYTES), 'rollback prints sanitized');
   });
 
@@ -1620,7 +1619,7 @@ describe('run overlay (needs socket)', { skip: SOCKET_OK ? false : SOCKET_SKIP }
 
   const devnull = () => new Writable({ write(_c, _e, cb) { cb(); } });
 
-  it('returns the diff, leaves the project untouched, then commits', async () => {
+  it('says the layer changed, leaves the project untouched, then diffs and commits', async () => {
     const rt = join(root, 'rt-run');
     const res = await run({
       proj, command: ['bash', '-c', 'echo agent > new.txt && echo agent > edit.txt'],
@@ -1628,7 +1627,9 @@ describe('run overlay (needs socket)', { skip: SOCKET_OK ? false : SOCKET_SKIP }
     });
     assert.equal(res.exit, 0);
     assert.equal(res.runtime, rt);
-    assert.deepEqual(res.diff.map((c) => [c.status, c.path]),
+    assert.equal(res.changed, true);
+    assert.ok(!('diff' in res), 'the end never computes the list');
+    assert.deepEqual(diffOverlay({ runtime: rt, agent: 'ro' }).map((c) => [c.status, c.path]),
       [['modified', 'edit.txt'], ['added', 'new.txt']]);
     assert.deepEqual(res.asks, []);
     assert.equal(readFileSync(join(proj, 'edit.txt'), 'utf8'), 'orig\n');
@@ -1637,13 +1638,13 @@ describe('run overlay (needs socket)', { skip: SOCKET_OK ? false : SOCKET_SKIP }
     assert.equal(readFileSync(join(proj, 'edit.txt'), 'utf8'), 'agent\n');
   });
 
-  it('without overlay the diff is empty', async () => {
+  it('without overlay nothing changed', async () => {
     const res = await run({
       proj, command: ['true'], runtime: join(root, 'rt-plain'),
       agent: 'rp', stdout: devnull(), stderr: devnull(),
     });
     assert.equal(res.exit, 0);
-    assert.deepEqual(res.diff, []);
+    assert.equal(res.changed, false);
   });
 });
 
@@ -1666,29 +1667,28 @@ describe('sbx diff/commit/rollback CLI', () => {
     rmSync(env.__bbxbin, { recursive: true, force: true });
   }
 
-  it('needs SBX_RUNTIME (exit 2)', async () => {
+  it('needs --run or --name (exit 2); SBX_RUNTIME no longer finds a run', async () => {
+    const rt = mkdtempSync(join(root, 'rt-'));
     for (const cmd of ['diff', 'commit', 'rollback']) {
-      const env = { ...process.env };
-      delete env.SBX_RUNTIME;
-      const err = await execA('node', [CLI, cmd], { encoding: 'latin1', env })
+      const err = await execA('node', [CLI, cmd], { encoding: 'latin1', env: { ...process.env, SBX_RUNTIME: rt } })
         .then(() => null, (e) => e);
       assert.equal(err?.code, 2, cmd);
-      assert.match(err.stderr, /usage: sbx/);
+      assert.match(err.stderr, /--run <kept dir>/);
       assert.equal(err.stdout, '', `${cmd}: usage writes nothing on stdout`);
     }
   });
 
   it('bad flags and bad agent names are usage errors (exit 2)', async () => {
     const rt = mkdtempSync(join(root, 'rt-'));
-    const err1 = await sbx(['diff', '--bogus'], { SBX_RUNTIME: rt }).then(() => null, (e) => e);
+    const err1 = await sbx(['diff', '--bogus', '--run', rt]).then(() => null, (e) => e);
     assert.equal(err1?.code, 2);
     assert.match(err1.stderr, /usage: sbx/);
     assert.equal(err1.stdout, '', 'usage writes nothing on stdout');
-    const err2 = await sbx(['diff', '--agent', '../evil'], { SBX_RUNTIME: rt }).then(() => null, (e) => e);
+    const err2 = await sbx(['diff', '--agent', '../evil', '--run', rt]).then(() => null, (e) => e);
     assert.equal(err2?.code, 2);
     assert.match(err2.stderr, /evil/, 'bad agent name on stderr');
     assert.equal(err2.stdout, '', 'bad agent name writes nothing on stdout');
-    const err3 = await sbx(['commit', '--agent'], { SBX_RUNTIME: rt }).then(() => null, (e) => e);
+    const err3 = await sbx(['commit', '--agent', '--run', rt]).then(() => null, (e) => e);
     assert.equal(err3?.code, 2);
     assert.match(err3.stderr, /usage: sbx/);
   });
@@ -1696,7 +1696,7 @@ describe('sbx diff/commit/rollback CLI', () => {
   it('an unknown agent exits 1, never 0', async () => {
     const rt = mkdtempSync(join(root, 'rt-'));
     for (const cmd of ['diff', 'commit', 'rollback']) {
-      const err = await sbx([cmd], { SBX_RUNTIME: rt }).then(() => null, (e) => e);
+      const err = await sbx([cmd, '--run', rt]).then(() => null, (e) => e);
       assert.equal(err?.code, 1, cmd);
       assert.match(err.stderr, /no overlay/);
       assert.equal(err.stdout, '', `${cmd}: errors write nothing on stdout`);
@@ -1707,11 +1707,11 @@ describe('sbx diff/commit/rollback CLI', () => {
     const proj = mkproj(mkdtempSync(join(root, 'p-')));
     const rt = mkdtempSync(join(root, 'rt-'));
     setupOverlay({ runtime: rt, agent: 'agent', proj });
-    const env = cloakedEnv({ SBX_RUNTIME: rt });
+    const env = cloakedEnv({});
     try {
-      assert.equal((await sbx(['diff'], env)).stdout.trim(), 'no changes');
-      assert.equal((await sbx(['commit'], env)).stdout.trim(), 'nothing to commit');
-      assert.equal((await sbx(['rollback'], env)).stdout.trim(), 'nothing to discard');
+      assert.equal((await sbx(['diff', '--run', rt], env)).stdout.trim(), 'no changes');
+      assert.equal((await sbx(['commit', '--run', rt], env)).stdout.trim(), 'nothing to commit');
+      assert.equal((await sbx(['rollback', '--run', rt], env)).stdout.trim(), 'nothing to discard');
     } finally {
       uncloak(env);
     }
@@ -1733,16 +1733,15 @@ describe('sbx diff/commit/rollback CLI', () => {
         ...ov, lower: proj,
         script: 'echo new > "$M/edit.txt"; echo hi > "$M/created.txt"; rm "$M/del.txt"',
       });
-      const env = { SBX_RUNTIME: rt };
-      const diff = (await sbx(['diff'], env)).stdout;
+      const diff = (await sbx(['diff', '--run', rt])).stdout;
       assert.match(diff, /^M edit\.txt$/m);
       assert.match(diff, /^A created\.txt$/m);
       assert.match(diff, /^D del\.txt$/m);
-      const done = (await sbx(['commit'], env)).stdout;
+      const done = (await sbx(['commit', '--run', rt])).stdout;
       assert.match(done, /committed edit\.txt/);
       assert.equal(readFileSync(join(proj, 'edit.txt'), 'utf8'), 'new\n');
       assert.ok(!existsSync(join(proj, 'del.txt')));
-      assert.equal((await sbx(['diff'], env)).stdout.trim(), 'no changes');
+      assert.equal((await sbx(['diff', '--run', rt])).stdout.trim(), 'no changes');
     });
 
   it('commit refuses conflicts with exit 1, then skip-commits the rest (needs bwrap)',
@@ -1755,16 +1754,15 @@ describe('sbx diff/commit/rollback CLI', () => {
         script: 'echo agent > "$M/edit.txt"; echo clean > "$M/clean.txt"',
       });
       writeFileSync(join(proj, 'edit.txt'), 'user\n');
-      const env = { SBX_RUNTIME: rt };
-      assert.match((await sbx(['diff'], env)).stdout, /CONFLICT/);
-      const refused = await sbx(['commit'], env).then(() => null, (e) => e);
+      assert.match((await sbx(['diff', '--run', rt])).stdout, /CONFLICT/);
+      const refused = await sbx(['commit', '--run', rt]).then(() => null, (e) => e);
       assert.equal(refused?.code, 1);
       assert.match(refused.stderr, /conflict: edit\.txt/);
       assert.match(refused.stderr, /commit refused/);
       assert.equal(refused.stdout, '', 'refusals write nothing on stdout');
       assert.equal(readFileSync(join(proj, 'edit.txt'), 'utf8'), 'user\n');
       assert.ok(!existsSync(join(proj, 'clean.txt')), 'refusal wrote nothing');
-      const skipped = (await sbx(['commit', '--skip-conflicts'], env)).stdout;
+      const skipped = (await sbx(['commit', '--skip-conflicts', '--run', rt])).stdout;
       assert.match(skipped, /committed clean\.txt/);
       assert.match(skipped, /skipped \(conflict\): edit\.txt/);
       assert.equal(readFileSync(join(proj, 'clean.txt'), 'utf8'), 'clean\n');
@@ -1780,8 +1778,7 @@ describe('sbx diff/commit/rollback CLI', () => {
         ...ov, lower: proj,
         script: 'echo hacked > "$M/edit.txt"; rm "$M/del.txt"; echo evil > "$M/evil.txt"',
       });
-      const env = { SBX_RUNTIME: rt };
-      const out = (await sbx(['rollback'], env)).stdout;
+      const out = (await sbx(['rollback', '--run', rt])).stdout;
       assert.match(out, /discarded M edit\.txt/);
       assert.match(out, /discarded D del\.txt/);
       assert.match(out, /discarded A evil\.txt/);
@@ -1794,7 +1791,7 @@ describe('sbx diff/commit/rollback CLI', () => {
       const rt = mkdtempSync(join(root, 'rt-'));
       setupOverlay({ runtime: rt, agent: 'agent', proj });
       writeFileSync(Buffer.concat([Buffer.from(`${rt}/overlay/agent/upper/`), Buffer.from([0xff, 0xfe])]), 'bad\n');
-      const out = (await sbx(['rollback'], { SBX_RUNTIME: rt })).stdout;
+      const out = (await sbx(['rollback', '--run', rt])).stdout;
       assert.match(out, /discarded \(could not list: .*non-UTF-8/, `why on one line, got ${out}`);
       assert.ok(!out.includes('no userns'), `no wrong reason, got ${out}`);
       assert.ok(!out.includes('project gone or'), `no wrong reason, got ${out}`);
@@ -1808,7 +1805,7 @@ describe('sbx diff/commit/rollback CLI', () => {
       const ov = setupOverlay({ runtime: rt, agent: 'agent', proj });
       agentWrite({ ...ov, lower: proj, script: 'echo agent > "$M/edit.txt"' });
       rmSync(proj, { recursive: true, force: true });
-      const out = (await sbx(['rollback'], { SBX_RUNTIME: rt })).stdout;
+      const out = (await sbx(['rollback', '--run', rt])).stdout;
       assert.match(out, /discarded 1 entries, exact list unavailable: .*is gone/, `why on one line, got ${out}`);
       assert.ok(!out.includes('no userns'), `no wrong reason, got ${out}`);
     });
@@ -1818,8 +1815,9 @@ describe('sbx diff/commit/rollback CLI', () => {
       const proj = mkproj(mkdtempSync(join(root, 'p-')));
       const rt = mkdtempSync(join(root, 'rt-'));
       const home = mkdtempSync(join(root, 'h-'));
+      const tmpd = mkdtempSync(join(root, 't-')); // the kept dir lands in <TMPDIR>/barebox
       const child = spawn('node', [CLI, 'run', '--overlay', '--', 'bash', '-c', 'echo agent > new.txt'],
-        { cwd: proj, env: { ...process.env, HOME: home, SBX_RUNTIME: rt } });
+        { cwd: proj, env: { ...process.env, HOME: home, SBX_RUNTIME: rt, TMPDIR: tmpd } });
       let out = '', err = '';
       child.stdout.on('data', (c) => { out += c; });
       child.stderr.on('data', (c) => { err += c; });
@@ -1829,9 +1827,10 @@ describe('sbx diff/commit/rollback CLI', () => {
         child.on('close', (c) => { clearTimeout(t); resolve(c); });
       });
       assert.equal(code, 0, `stderr: ${err}`);
-      assert.match(err, /overlay: 1 change/);
-      assert.match((await sbx(['diff'], { SBX_RUNTIME: rt })).stdout, /^A new\.txt$/m);
-      assert.match((await sbx(['commit'], { SBX_RUNTIME: rt })).stdout, /committed new\.txt/);
+      assert.match(err, /undo: changes waiting — review with: sbx diff --run \S+/);
+      const kept = /^kept: (\S+)/m.exec(err)[1];
+      assert.match((await sbx(['diff', '--run', kept])).stdout, /^A new\.txt$/m);
+      assert.match((await sbx(['commit', '--run', kept])).stdout, /committed new\.txt/);
       assert.equal(readFileSync(join(proj, 'new.txt'), 'utf8'), 'agent\n');
     });
 });

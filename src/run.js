@@ -24,15 +24,61 @@
 // `asks` is the collected ask records in park order: the queue reports
 // every park and decision through `onEvent`, so no log is re-parsed and no
 // wrapper re-collects. `audit` is the JSONL audit log path, kept after
-// return — the caller owns the runtime dir (including temp-dir cleanup).
+// return, in the kept dir (`kept`; the caller's own `runtime` unless told otherwise). The run
+// ends one way however it ends (the command exits, a limit kills it, `signal` aborts it): asks
+// refused, the agent stopped, the proxy closed, the live dir removed, one audit end line.
 import fs from 'node:fs';
 import { createProxy } from './proxy.js';
-import { createRuntime, runtimePaths } from './runtime.js';
+import { createRuntime, endRuntime, keptDir, runtimePaths } from './runtime.js';
 import { launch } from './launcher.js';
-import { diffOverlay } from './overlay.js';
+import { upperIsEmpty, DEFAULT_IGNORE } from './overlay.js';
 import { MODES, gateFor } from './policy.js';
 import { loadSecrets } from './secrets.js';
 import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './limits.js';
+
+// How long the agent gets after SIGTERM before SIGKILL, and how long a refused ask's answer gets to reach the agent first.
+const GRACE_MS = 5000;
+const REFUSAL_READ_MS = 150;
+
+/**
+ * How a run ended, in words: the first half of the end line.
+ *
+ * @param {{ how: 'exit'|'signal'|'limit', signal: string|null, exit: number }} r a run's result
+ * @returns {string} `exit N`, `stopped by SIGINT (agent exit N)` or `killed by the memory limit (exit N)`
+ */
+export function endText({ how, signal, exit }) {
+  if (how === 'signal') return `stopped by ${signal ?? 'a stop request'} (agent exit ${exit})`;
+  return how === 'limit' ? `killed by the memory limit (exit ${exit})` : `exit ${exit}`;
+}
+
+/**
+ * Every host-side descendant of a process (children, recursively), from `/proc/<pid>/task/*\/children`.
+ * Never includes `pid` itself: SIGTERM to the sandbox's own bwrap would end the box with SIGKILL
+ * (`--die-with-parent`) before the agent's own handler could run.
+ *
+ * @param {number|undefined} pid the spawned child
+ * @returns {number[]} the pids, parents before their children
+ */
+function descendants(pid) {
+  /** @type {number[]} */
+  const out = [];
+  const todo = pid === undefined ? [] : [pid];
+  for (let p = todo.pop(); p !== undefined; p = todo.pop()) {
+    let tasks;
+    try { tasks = fs.readdirSync(`/proc/${p}/task`); } catch { continue; }
+    for (const t of tasks) {
+      let kids;
+      try { kids = fs.readFileSync(`/proc/${p}/task/${t}/children`, 'utf8'); } catch { continue; }
+      for (const k of kids.split(' ').filter(Boolean).map(Number)) { out.push(k); todo.push(k); }
+    }
+  }
+  return out;
+}
+
+/** @param {Iterable<number>} pids @param {NodeJS.Signals} sig */
+function signalAll(pids, sig) {
+  for (const p of pids) { try { process.kill(p, sig); } catch {} }
+}
 
 /**
  * A collected ask record: the parked ask plus how it was decided.
@@ -60,7 +106,11 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
  * @property {string} [mode] `ask` | `auto` (default) | `trust`; see the mode comment at the top of this file
  * @property {import('./holds.js').OnAsk} [onAsk] ask seam; when present no files are involved, otherwise the file checkpoint runs
  * @property {import('./holds.js').OnEvent} [onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon (also feeds `asks`)
- * @property {string} [runtime] runtime dir (created when absent: a short `sbx-*` temp dir, keeping unix socket paths under the ~108-char limit)
+ * @property {string} [runtime] the live runtime dir (sockets, asks, answers, held bodies, certs; created when absent: a short `sbx-*` temp dir, keeping unix socket paths under the ~108-char limit). When the run ends, a dir the run made is removed; a dir you pass keeps its place and loses the contents of `socks/`, `asks/`, `answers/` and `held/`
+ * @property {boolean} [ownsRuntime] true when the caller just made `runtime` for this run alone (as `sbx run` does), so it is removed at the end like one the run made itself (default: true only when `runtime` is absent)
+ * @property {string} [kept] the kept dir: where the audit (`gate.jsonl`) and the undo layer stay after the run (see `keptDir`). Default: `runtime` when you pass one, else a new `<tmpdir>/barebox/<agent>-default-<run id>` dir
+ * @property {AbortSignal} [signal] aborting it ends the run cleanly: every held and waiting ask is refused as `sbx ended`, the agent's processes get SIGTERM, SIGKILL after 5 s, then the agent and the proxy are removed and the result comes back with `how: 'signal'`. A string abort reason `SIGINT`, `SIGHUP` or `SIGTERM` is reported as the result's `signal`
+ * @property {AbortSignal} [hurry] aborting it during the 5 s wait sends SIGKILL at once (`sbx` does this on a second Ctrl-C)
  * @property {string} [agent] agent name (default `'agent'`)
  * @property {number|string} [timeoutMs] hold deadline in ms, or `'never'` (default 120000)
  * @property {number} [heldBodyMaxBytes] cap on a held request's body, in bytes (default 52428800); over it the request is denied
@@ -73,7 +123,7 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
  * @property {NodeJS.WritableStream} [stderr] where the agent's stderr goes (default process.stderr)
  * @property {Record<string, { fromEnv?: string, value?: string, hosts: string[] }>} [secrets] keys the agent never holds (M5), the config `secrets` shape: the sandbox gets a random placeholder under each NAME; the proxy swaps in the real value on an allowed request to one of its `hosts` (see `createProxy`). A `fromEnv` variable missing from this process's environment rejects the run, naming the secret
  * @property {{ pass?: string[], set?: Record<string, string> }} [env] the sandbox's environment (M5), the config `env` shape: the host environment never reaches it except a short default list (`TERM`, `LANG`, `LC_*`, `TZ`, ...), the host variables named in `pass` and the values in `set` (see `launch`)
- * @property {boolean} [overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; the result's `diff` lists the run's changes for commit/rollback
+ * @property {boolean} [overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; the result's `changed` says whether the layer holds anything (review with `diffOverlay` or `sbx diff`)
  * @property {string[]} [overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
  * @property {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [limits] M18: the sandbox's size limits, the config `limits` shape (`memoryMB` may not exceed the host's RAM: the run rejects before run() makes any runtime dir; `sbx run` makes its own first); missing values take the defaults (memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes); `null` runs unlimited. Set in a systemd user scope; where the host cannot, the run goes ahead unlimited and the result says why
  * @property {(info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void} [onLimits] called once before the sandbox starts with whether limits are applied (the numbers, or the reason they are off)
@@ -88,7 +138,11 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
  * @param {string} [opts.mode] `ask` | `auto` (default) | `trust`; see the mode comment at the top of this file
  * @param {import('./holds.js').OnAsk|null} [opts.onAsk] ask seam; when present no files are involved, otherwise the file checkpoint runs
  * @param {import('./holds.js').OnEvent|null} [opts.onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon (also feeds `asks`)
- * @param {string|null} [opts.runtime] runtime dir (created when absent: a short `sbx-*` temp dir, keeping unix socket paths under the ~108-char limit)
+ * @param {string|null} [opts.runtime] the live runtime dir; see {@link RunOptions}
+ * @param {boolean} [opts.ownsRuntime] remove `runtime` at the end; see {@link RunOptions}
+ * @param {string|null} [opts.kept] the kept dir (audit and undo layer); see {@link RunOptions}
+ * @param {AbortSignal|null} [opts.signal] abort to end the run cleanly; see {@link RunOptions}
+ * @param {AbortSignal|null} [opts.hurry] abort to skip the 5 s wait; see {@link RunOptions}
  * @param {string} [opts.agent] agent name (default `'agent'`)
  * @param {number|string} [opts.timeoutMs] hold deadline in ms, or `'never'` (default 120000)
  * @param {number} [opts.heldBodyMaxBytes] cap on a held request's body, in bytes (default 52428800); over it the request is denied
@@ -101,19 +155,19 @@ import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './li
  * @param {NodeJS.WritableStream|null} [opts.stderr] where the agent's stderr goes (default process.stderr)
  * @param {Record<string, { fromEnv?: string, value?: string, hosts: string[] }>|null} [opts.secrets] keys the agent never holds (M5), the config `secrets` shape; see {@link RunOptions}
  * @param {{ pass?: string[], set?: Record<string, string> }|null} [opts.env] the sandbox's environment (M5), the config `env` shape; see {@link RunOptions}
- * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project instead of binding it read-only; the result's `diff` lists the run's changes for commit/rollback
+ * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project instead of binding it read-only; the result's `changed` says whether the layer holds anything (review with `diffOverlay` or `sbx diff`)
  * @param {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [opts.limits] M18 size limits; see {@link RunOptions}
  * @param {((info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void)|null} [opts.onLimits] called once before the sandbox starts; see {@link RunOptions}
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
- * @returns {Promise<{ exit: number, asks: AskRecord[], audit: string, diff: import('./overlay.js').OverlayChange[], runtime: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } }>} the agent process exit code, the collected ask records, the JSONL audit log path, the run's overlay diff (M4), the runtime dir addressing it, the hosts a person allowed or `unknown: 'deny'` refused (M14), and the limits (M18: whether they applied, why not, and which were hit)
- * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus the overlay diff once M4 exists).
- * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an overlay diff that cannot be read. The agent's own nonzero exit is returned as `exit`, never thrown.
+ * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14), and the limits (M18: whether they applied, why not, and which were hit)
+ * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus whether the undo layer changed).
+ * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an undo layer that cannot be read at the end. The agent's own nonzero exit is returned as `exit`, never thrown.
  * @example
  * import { run } from "barebox";
  * const { exit, asks, audit } = await run({ proj: "/tmp/proj", command: ["bash", "-c", "echo hi"] });
  */
 export async function run({ proj, command, mode = 'auto', onAsk = null,
-  onEvent = null, runtime = null, agent = 'agent', timeoutMs, heldBodyMaxBytes,
+  onEvent = null, runtime = null, kept = null, ownsRuntime, signal = null, hurry = null, agent = 'agent', timeoutMs, heldBodyMaxBytes,
   allowLocal = [], floor = null, hosts = null, labels = null, unsafeTestOnly = null, stdout = null, stderr = null,
   overlay = false, overlayIgnore, secrets = null, env = null, limits, onLimits = null }) {
   if (typeof proj !== 'string' || !proj) throw new Error('run: proj must be a non-empty string');
@@ -132,9 +186,13 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   const loaded = loadSecrets(secrets ?? {});
   // M18: undefined means the defaults (safe by default), null means unlimited. A refused value throws here, before run() makes any runtime dir (`sbx run` makes its own first).
   const wanted = limits === null ? null : resolveLimits(limits ?? {});
+  // The kept dir holds the audit and the undo layer; a caller's own runtime dir is its kept dir unless told otherwise.
+  const keep = kept ?? (runtime ?? keptDir({ agent }));
   // Short temp dir: agent socket paths inherit it and cap at ~108 chars.
   const rt = runtime ?? createRuntime();
-  const audit = runtimePaths(rt).audit;
+  // A dir that is also the kept dir is never removed.
+  const owned = (ownsRuntime ?? runtime === null) && rt !== keep;
+  const audit = runtimePaths(keep).audit;
   const probed = wanted ? await probeLimits() : { reason: 'not requested', noExpand: false };
   const reason = probed.reason;
   const applied = wanted && !reason ? wanted : null;
@@ -157,18 +215,27 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
     ? (/** @type {import('./holds.js').HoldEvent} */ e) => { recordEvent(e); onEvent(e); }
     : recordEvent;
 
-  const proxy = createProxy({
-    runtime: rt, logFile: audit, allowLocal, ...(floor ? { floor } : {}),
-    hosts: { allow: hosts?.allow, deny: hosts?.deny, unknown: mode === 'trust' ? 'allow' : (hosts?.unknown ?? 'ask') },
-    unsafeTestOnly, secrets: loaded,
-    ...(labels ? { labels } : {}),
-    gateFor: (name, { humanChannel, tools }) => gateFor({ agent: name, mode, auditPath: audit, humanChannel, tools }),
-    hold: { onAsk, timeoutMs, maxBody: heldBodyMaxBytes, onEvent: holdOnEvent },
-  });
+  // A dir this run made goes at once when the proxy cannot start; a caller's own dir is never touched here.
+  const proxy = (() => {
+    try {
+      return createProxy({
+        runtime: rt, logFile: audit, allowLocal, ...(floor ? { floor } : {}),
+        hosts: { allow: hosts?.allow, deny: hosts?.deny, unknown: mode === 'trust' ? 'allow' : (hosts?.unknown ?? 'ask') },
+        unsafeTestOnly, secrets: loaded,
+        ...(labels ? { labels } : {}),
+        gateFor: (name, { humanChannel, tools }) => gateFor({ agent: name, mode, auditPath: audit, humanChannel, tools }),
+        hold: { onAsk, timeoutMs, maxBody: heldBodyMaxBytes, onEvent: holdOnEvent },
+      });
+    } catch (e) {
+      if (owned) endRuntime(rt, true);
+      throw e;
+    }
+  })();
   try {
     await proxy.ready;
   } catch (e) {
     await proxy.close().catch(() => {});
+    if (owned) endRuntime(rt, true);
     throw e;
   }
   /** @type {string|undefined} */
@@ -177,55 +244,103 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   // (a broken socket folder, uncommitted overlay changes, a runtime inside
   // the project) must still close the proxy — otherwise its listening
   // sockets keep this process alive forever.
-  /** @type {number} */
+  /** @type {number|undefined} */
   let exit;
+  /** @type {'exit'|'signal'|'limit'} */
+  let how = 'exit';
+  /** The stop sequence: refuse asks, SIGTERM, grace, SIGKILL. @type {Promise<void>|null} */
+  let stopping = null;
+  let asksRefused = 0;
+  let graceMs = 0;
   /** @type {import('./limits.js').LimitsHit} */
   let hit = { memory: false, processes: 0 };
   let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]) };
+  // The abort's reason, when the caller named a signal (`sbx` passes `SIGINT`, `SIGHUP`, `SIGTERM`).
+  const stoppedBy = () => (typeof signal?.reason === 'string' && /^SIG[A-Z0-9]+$/.test(signal.reason) ? signal.reason : null);
   try {
+    proxy.note({ ev: 'start', note: 'start', kept: keep, mode, undo: overlay });
     sock = proxy.addAgent(agent);
-    const child = launch({
-      runtime: rt, agent, proj, command,
-      socket: sock, caFile: proxy.caFile,
-      overlay, overlayIgnore, maskDirs: labels?.dirs ?? [],
-      limits: applied, limitsNoExpand: probed.noExpand,
-      env: { ...env, placeholders: Object.fromEntries(loaded.map((s) => [s.name, s.placeholder])) },
-    });
-    const out = stdout ?? process.stdout;
-    const err = stderr ?? process.stderr;
-    child.stdout?.on('data', (c) => { try { out.write(c); } catch {} });
-    child.stderr?.on('data', (c) => { try { err.write(c); } catch {} });
-    const unit = unitName(agent);
-    const watch = applied ? watchScope(child.pid, unit) : null;
-    try {
-      exit = await new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      // Stopped while starting: nothing was launched, so there is nothing to wait for.
+      how = 'signal';
+      asksRefused = await proxy.refuseHolds();
+    } else {
+      const child = launch({
+        runtime: rt, kept: keep, agent, proj, command,
+        socket: sock, caFile: proxy.caFile,
+        overlay, overlayIgnore, maskDirs: labels?.dirs ?? [],
+        limits: applied, limitsNoExpand: probed.noExpand,
+        env: { ...env, placeholders: Object.fromEntries(loaded.map((s) => [s.name, s.placeholder])) },
+      });
+      const out = stdout ?? process.stdout;
+      const err = stderr ?? process.stderr;
+      child.stdout?.on('data', (c) => { try { out.write(c); } catch {} });
+      child.stderr?.on('data', (c) => { try { err.write(c); } catch {} });
+      // One promise for the child's end, made at once: a stop that waits for it later cannot miss the event.
+      const ended = new Promise((resolve, reject) => {
         child.on('error', reject);
         child.on('close', (code) => resolve(code ?? 1));
       });
-    } finally {
-      const seen = await watch?.stop();
-      if (seen) hit = await readBack(unit, seen);
+      const unit = unitName(agent);
+      const watch = applied ? watchScope(child.pid, unit) : null;
+      /** @type {ReturnType<typeof setTimeout>|undefined} */
+      let graceTimer;
+      const onAbort = () => {
+        if (child.exitCode !== null || child.signalCode !== null) return; // it ended on its own first
+        how = 'signal';
+        stopping = (async () => {
+          // 1. The agent is still alive: every ask, parked or waiting, ends now, as `sbx ended`, and it sees that.
+          asksRefused = await proxy.refuseHolds();
+          if (asksRefused) await new Promise((r) => setTimeout(r, REFUSAL_READ_MS));
+          // 2. SIGTERM to everything inside, never to bwrap itself (its --die-with-parent would SIGKILL the box first).
+          const t0 = Date.now();
+          const set = new Set(descendants(child.pid));
+          if (set.size) signalAll(set, 'SIGTERM');
+          else child.kill('SIGTERM'); // nothing runs inside yet: the box is still starting
+          const kill = () => {
+            clearTimeout(graceTimer);
+            const all = new Set([...set, ...descendants(child.pid)]);
+            if (all.size) signalAll(all, 'SIGKILL'); else child.kill('SIGKILL');
+          };
+          // 3. After the grace, SIGKILL; a second stop request skips the grace.
+          graceTimer = setTimeout(kill, GRACE_MS);
+          if (hurry?.aborted) kill(); else hurry?.addEventListener('abort', kill, { once: true });
+          await ended.catch(() => {});
+          graceMs = Date.now() - t0;
+        })();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        exit = await ended;
+        await stopping;
+      } finally {
+        clearTimeout(graceTimer);
+        signal?.removeEventListener('abort', onAbort);
+        const seen = await watch?.stop();
+        if (seen) hit = await readBack(unit, seen);
+      }
     }
   } finally {
     // The sandbox is gone: end the agent's holds as client gone now, not
-    // as 'proxy closing' if close() beats the sockets' async 'close'.
+    // as 'sbx ended' if close() beats the sockets' async 'close'.
     if (sock) proxy.removeAgent(agent);
     hostsSeen = proxy.hostsReport();
+    if (how === 'exit' && hit.memory) how = 'limit';
+    const endHow = exit === undefined && how !== 'signal' ? 'error' : how;
+    proxy.note({ ev: 'end', note: `end ${endHow}`, kept: keep, how: endHow, exit: exit ?? null, signal: how === 'signal' ? stoppedBy() : null, limit: hit, graceMs, asksRefused });
     await proxy.close();
+    try { endRuntime(rt, owned); } catch {}
   }
-  // M2.5 item 4: the result carries the M4 diff. Without overlay there is no
-  // upper, so nothing to review — an empty diff, never null.
-  /** @type {import('./overlay.js').OverlayChange[]} */
-  let diff = [];
+  // The end only asks whether the undo layer holds anything (one shallow readdir); the list is `sbx diff`.
+  let changed = false;
   if (overlay) {
     try {
-      diff = diffOverlay({ runtime: rt, agent });
+      changed = !upperIsEmpty(runtimePaths(keep).overlay(agent).upper, new Set(overlayIgnore ?? DEFAULT_IGNORE));
     } catch (e) {
-      const err = /** @type {Error & {exit?: number}} */ (e instanceof Error ? e : new Error(String(e)));
-      err.exit = exit;
-      throw new Error(`run: overlay diff failed after exit ${exit}: ${err.message}`);
+      throw new Error(`run: undo layer unreadable after exit ${exit}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return { exit, asks: [...seen.values()], audit, diff, runtime: rt, hosts: hostsSeen,
+  return { exit: exit ?? 1, how, signal: how === 'signal' ? stoppedBy() : null, graceMs, asksRefused,
+    asks: [...seen.values()], audit, changed, runtime: rt, kept: keep, hosts: hostsSeen,
     limits: { applied: applied !== null, ...(reason ? { reason } : {}), hit } };
 }

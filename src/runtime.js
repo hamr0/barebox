@@ -121,6 +121,101 @@ export function createRuntime() {
 }
 
 /**
+ * The folder all kept dirs live in: the config `runsDir` (a leading `~/` is the home dir), else `<tmpdir>/barebox-<uid>`.
+ *
+ * @param {string|null} [parent] the config `runsDir`
+ * @param {NodeJS.ProcessEnv} [env] environment `~` is read from (default `process.env`)
+ * @returns {string} the parent folder (not created)
+ */
+export function keptParent(parent = null, env = process.env) {
+  if (parent === null) return path.join(os.tmpdir(), `barebox-${process.getuid?.()}`);
+  return parent.startsWith('~/') ? path.join(env.HOME || os.homedir(), parent.slice(2)) : parent;
+}
+
+/**
+ * The newest kept dir of a named sandbox that still has its undo layer: `<name>-<profile>-<run id>`
+ * under the parent, with `overlay/<name>` inside (the folder name alone cannot tell agent `a`
+ * with profile `b-c` from agent `a-b` with profile `c`).
+ *
+ * @param {string} name the `--name` value
+ * @param {string|null} [parent] the config `runsDir`
+ * @param {NodeJS.ProcessEnv} [env] environment `~` is read from (default `process.env`)
+ * @returns {string|null} the kept dir, or null when there is none
+ */
+export function newestKept(name, parent = null, env = process.env) {
+  assertAgentName(name);
+  const root = keptParent(parent, env);
+  let names;
+  try { names = fs.readdirSync(root); } catch { return null; }
+  const re = new RegExp(`^${name}-[a-z0-9][a-z0-9-]*-(\\d{8}T\\d{4}Z)-[0-9a-f]{4}$`);
+  const found = [];
+  for (const n of names) {
+    const m = re.exec(n);
+    const dir = path.join(root, n);
+    if (!m || !fs.existsSync(path.join(dir, 'overlay', name))) continue;
+    found.push({ dir, stamp: m[1], mtime: fs.statSync(dir).mtimeMs });
+  }
+  found.sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.mtime - a.mtime));
+  return found[0]?.dir ?? null;
+}
+
+/**
+ * Make one run's kept dir: where the audit and the undo layer stay after the run ends. The live
+ * runtime dir (sockets, asks, held bodies, certs) goes with the run; this one is what remains.
+ * Named `<agent>-<profile>-<run id>`, the run id being the UTC minute (`YYYYMMDDTHHMMZ`) and 4
+ * hex characters, for example `agent-default-20261206T0904Z-3f2a`. Created `0700`; the parent is
+ * made owner-only too and refused when another uid owns it (`ensurePrivateDir`, the check
+ * `namedRuntime` uses).
+ *
+ * @param {object} o
+ * @param {string} o.agent agent name (`agent` without `--name`)
+ * @param {string} [o.profile] profile name (default `default`)
+ * @param {string|null} [o.parent] the config `runsDir`, absolute or a leading `~/` (default `<tmpdir>/barebox-<uid>`)
+ * @param {NodeJS.ProcessEnv} [o.env] environment `~` is read from (default `process.env`)
+ * @param {Date} [o.now] the clock (default now)
+ * @returns {string} the new kept dir
+ * @throws {Error} on a bad agent name or a parent owned by another uid
+ */
+export function keptDir({ agent, profile = 'default', parent = null, env = process.env, now = new Date() }) {
+  assertAgentName(agent);
+  const root = keptParent(parent, env);
+  ensurePrivateDir(root);
+  const stamp = `${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}Z`;
+  for (let tries = 0; ; tries++) {
+    const dir = path.join(root, `${agent}-${profile}-${stamp}-${crypto.randomBytes(2).toString('hex')}`);
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      fs.chmodSync(dir, 0o700);
+      return dir;
+    } catch (e) {
+      if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST' || tries >= 8) throw e;
+    }
+  }
+}
+
+/**
+ * Remove what only the running sandbox needed from its live runtime dir, once the run is over.
+ * A dir `sbx` made itself (`createRuntime`) goes entirely; any other (`--name`, `SBX_RUNTIME`, a
+ * caller's own) keeps its place and loses the contents of `socks/`, `asks/`, `answers/` and `held/`.
+ *
+ * @param {string} runtime the live runtime dir
+ * @param {boolean} owned true when the run made the dir itself
+ * @returns {void}
+ */
+export function endRuntime(runtime, owned) {
+  if (owned) {
+    fs.rmSync(runtime, { recursive: true, force: true });
+    return;
+  }
+  const p = runtimePaths(runtime);
+  for (const dir of [p.socksDir, p.asksDir, p.answersDir, p.heldDir]) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  }
+}
+
+/**
  * The runtime dir of a named sandbox (`sbx run --name <n>`): the name replaces
  * a `SBX_RUNTIME` path for every command. `$XDG_RUNTIME_DIR/barebox/<n>` when
  * that variable names an existing dir you own, else
@@ -334,12 +429,13 @@ export function shellQuote(s) {
  * Every path in a runtime dir. The one place that names them.
  *
  * @param {string} runtime runtime dir
- * @returns {{ socket: (agent: string) => string, asksDir: string, answersDir: string, askFile: (id: string) => string, answerFile: (id: string) => string, staleFile: (id: string) => string, heldDir: string, heldFile: (id: string) => string, certsDir: string, caBundle: string, audit: string, owner: string, overlay: (agent: string) => { base: string, upper: string, work: string, manifest: string } }} layout
+ * @returns {{ socksDir: string, socket: (agent: string) => string, asksDir: string, answersDir: string, askFile: (id: string) => string, answerFile: (id: string) => string, staleFile: (id: string) => string, heldDir: string, heldFile: (id: string) => string, certsDir: string, caBundle: string, audit: string, owner: string, overlay: (agent: string) => { base: string, upper: string, work: string, manifest: string } }} layout
  */
 export function runtimePaths(runtime) {
   const asksDir = path.join(runtime, 'asks');
   const answersDir = path.join(runtime, 'answers');
   const heldDir = path.join(runtime, 'held');
+  const socksDir = path.join(runtime, 'socks');
   return {
     owner: path.join(runtime, 'owner'),
     asksDir,
@@ -355,9 +451,10 @@ export function runtimePaths(runtime) {
      * The one path both sides agree on: the proxy listens here, the
      * launcher binds it into the sandbox.
      */
+    socksDir,
     socket: (agent) => {
       assertAgentName(agent);
-      const p = path.join(runtime, 'socks', `${agent}.sock`);
+      const p = path.join(socksDir, `${agent}.sock`);
       if (p.length > MAX_SOCK_PATH) {
         throw new Error(`agent socket path too long (${p.length} > ${MAX_SOCK_PATH}): ${p}`);
       }

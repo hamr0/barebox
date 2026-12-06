@@ -9,7 +9,7 @@ How barebox works from the outside: what it asks, what it blocks, what it does n
 - it sees your home and your project read-only, with credential files masked (they read as empty); with `--overlay` it can write to the project, onto an undo layer;
 - it has no network of its own: every request goes through one proxy outside the sandbox, HTTP and HTTPS alike;
 - the proxy gives each request a letter, and the mode decides whether it passes or waits for you;
-- every decision is one line in an audit file, `<runtime>/gate.jsonl`.
+- every decision is one line in an audit file, `gate.jsonl`, in the run's kept folder (see "How a run ends").
 
 Up to 40 sandboxes share one proxy. Each sandbox costs about 8 MB.
 
@@ -95,15 +95,36 @@ barebox is a guardrail against mistakes and prompt-injected agents, not a securi
 - **WebSocket is not supported:** it is refused, not relayed.
 - **Writes over local sockets** (a Postgres, a Docker daemon) are not on the undo layer.
 
+## How a run ends
+
+A run lasts as long as the command you gave `sbx run`. It ends one way, whatever the cause: the command exits, a limit kills it, or you stop `sbx` (Ctrl-C, closing the terminal, `kill`).
+
+1. Every ask still waiting is refused at once, as `sbx ended` (not as your "no"); the agent sees the refusal.
+2. A stop sends SIGTERM to everything inside, waits 5 seconds, then SIGKILL. A second Ctrl-C does not wait.
+3. The proxy closes and the live folder goes.
+4. `sbx` prints one end line and exits with the agent's code, or 130 (Ctrl-C), 129 (terminal closed) or 143 (`kill`) after a stop.
+
+```
+done stopped by SIGINT (agent exit 143)
+kept: /tmp/barebox-1000/agent-default-20261206T0904Z-3f2a (cleared on reboot)
+undo: changes waiting — review with: sbx diff --run /tmp/barebox-1000/agent-default-20261206T0904Z-3f2a
+```
+
+Each run has two folders. The **live** folder (a short `sbx-*` folder in the temp dir, or your `--name` or `SBX_RUNTIME` dir) holds the sockets, the ask files and the held bodies; it goes when the run ends (a folder you named stays, emptied). The **kept** folder, `<agent>-<profile>-<run id>` (agent `agent` without `--name`, profile `default` without `--profile`, for example `agent-default-20261206T0904Z-3f2a`), holds the audit and the undo layer, and stays. By default it sits in `/tmp/barebox-<uid>/`, which a reboot clears; set `runsDir` in the config file to keep them. The audit has a start line and an end line per run, both naming the kept folder; the end line says how the run ended, the exit code or signal, the limit hit, the milliseconds the stop took and how many asks it refused.
+
+`sbx` cannot catch SIGKILL: if `sbx` itself is killed with `kill -9`, nothing is cleaned and no end line is printed.
+
 ## File changes: the undo layer
 
-Without `--overlay` the project is read-only to the agent. With it, the agent's file writes land on a layer above your project. When the run ends:
+Without `--overlay` the project is read-only to the agent. With it, the agent's file writes land on a layer above your project, in the run's kept folder. The end line says `undo: changes waiting` or `undo: no changes` (it only checks; the list is `sbx diff`). When the run ends:
 
-- `sbx diff` shows the changes;
-- `sbx commit` applies them (`--skip-conflicts` skips files you changed in the meantime);
-- `sbx rollback` throws them away.
+- `sbx diff --run <kept dir>` shows the changes (the end line prints this exact command);
+- `sbx commit --run <kept dir>` applies them (`--skip-conflicts` skips files you changed in the meantime);
+- `sbx rollback --run <kept dir>` throws them away.
 
-`--overlay` needs bubblewrap 0.11.0 or newer.
+`--name <n>` instead of `--run` picks that name's newest run. These three never read `SBX_RUNTIME`.
+
+`--overlay` needs bubblewrap 0.11.0 or newer; on an older one the run fails with a message saying so.
 
 ## The config file
 
@@ -120,6 +141,7 @@ There is one config file: `~/.config/barebox/config.json` (or `$XDG_CONFIG_HOME/
 | `limits` | memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes | `{ memoryMB, swapMB, programs }`: the size limit of each sandbox (see "limits") |
 | `holdTimeoutSec` | wait with a terminal, 180 without | seconds before an unanswered ask is denied, or `"never"` |
 | `heldBodyMaxMB` | 50 | the biggest body a held request may carry; a bigger one is denied |
+| `runsDir` | `/tmp/barebox-<uid>` | where each run's kept folder goes (audit and undo layer): an absolute path or one starting with `~/`; top level only, not in a profile. It is made owner-only (`0700`) and refused when another user owns it. Inside the sandbox it is masked, as the live folder is, wherever it shows through your home or project |
 | `localLlm` | none | `"host:port"` of a local model server, let past the private-address check; use a non-default port (an entry names no scheme, so `:80` and `:443` blur) |
 | `labels` | none | folders written by the rwxmap CLI; they give an API's calls their `r`/`w`/`x` letters |
 | `tenants` | none | `{ "<vendor>": ["https://you.example.com"] }`: your tenant URL for a label's placeholder host |
@@ -264,7 +286,7 @@ Measured, not estimated, on Fedora with kernel 7.2, bubblewrap 0.12.0 and Node 2
 
 | What | Time |
 |---|---|
-| `sbx run -- true`, start to exit | **0.70 s** median |
+| `sbx run -- true`, start to exit | **0.72 s** median |
 | the same with `--overlay` | 0.80 s |
 | bwrap alone | 6 ms |
 | srt 0.0.81, the same command | 1.87-2.05 s |
