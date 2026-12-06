@@ -18,7 +18,7 @@
 // Two folders per run (M19): the live runtime dir (sockets, asks, answers, held bodies) is
 // SBX_RUNTIME when set, else a short temp dir (printed to stderr so a second terminal can
 // approve from it); it goes when the run ends. The kept dir (`<agent>-<profile>-<run id>` under
-// the config `runsDir`, default `<tmpdir>/barebox`) holds the audit and the undo layer, which is
+// the config `runsDir`, default `<tmpdir>/barebox-<uid>`) holds the audit and the undo layer, which is
 // opt-in (--overlay; the project is read-only without it). Every ending (the command exits, a limit kills it,
 // SIGINT/SIGHUP/SIGTERM) runs the same end path and prints one end line; a stop exits 128 + the
 // signal (130, 129, 143), a second Ctrl-C skips the 5 s wait. With --json, stdout

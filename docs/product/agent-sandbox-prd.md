@@ -170,7 +170,7 @@ Decisions (Dec 6, user, round 1):
 Decisions (Dec 6, user, round 2):
 
 - **Two folders per run, one rule.** A short live dir in `/tmp` (sockets cap at 107 bytes) holds sockets, asks, answers, held bodies and certs; the end path removes it. A kept dir holds the audit and the work (the undo layer), named `<agent>-<profile>-<run id>` (agent `agent` without `--name`, profile `default` without `--profile`), for example `agent-default-20261206T0904Z-3f2a`.
-- **Kept dirs live in `/tmp` by default**, under one fixed parent (`/tmp/barebox/`), and are cleared on reboot, as is standard for temp files. A user who wants them kept sets a path in the one config file; the same naming applies there.
+- **Kept dirs live in `/tmp` by default**, under one fixed parent per user (`/tmp/barebox-<uid>/`), and are cleared on reboot, as is standard for temp files. A user who wants them kept sets a path in the one config file; the same naming applies there.
 - **Loud, plain end line**: where the kept dir is and, when it is under `/tmp`, that a reboot clears it, with the exact command to review the work. The audit's start and end lines carry the kept dir's path.
 - **Work by default**: the undo layer becomes the default where bwrap is 0.11 or newer; where it is older, the run goes on and a start line says undo is off and why (ties to part B).
 - **Stop**: SIGTERM to the agent, 5 s, then SIGKILL.

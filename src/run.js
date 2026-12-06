@@ -108,7 +108,7 @@ function signalAll(pids, sig) {
  * @property {import('./holds.js').OnEvent} [onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon (also feeds `asks`)
  * @property {string} [runtime] the live runtime dir (sockets, asks, answers, held bodies, certs; created when absent: a short `sbx-*` temp dir, keeping unix socket paths under the ~108-char limit). When the run ends, a dir the run made is removed; a dir you pass keeps its place and loses the contents of `socks/`, `asks/`, `answers/` and `held/`
  * @property {boolean} [ownsRuntime] true when the caller just made `runtime` for this run alone (as `sbx run` does), so it is removed at the end like one the run made itself (default: true only when `runtime` is absent)
- * @property {string} [kept] the kept dir: where the audit (`gate.jsonl`) and the undo layer stay after the run (see `keptDir`). Default: `runtime` when you pass one, else a new `<tmpdir>/barebox/<agent>-default-<run id>` dir
+ * @property {string} [kept] the kept dir: where the audit (`gate.jsonl`) and the undo layer stay after the run (see `keptDir`). Default: `runtime` when you pass one, else a new `<tmpdir>/barebox-<uid>/<agent>-default-<run id>` dir
  * @property {AbortSignal} [signal] aborting it ends the run cleanly: every held and waiting ask is refused as `sbx ended`, the agent's processes get SIGTERM, SIGKILL after 5 s, then the agent and the proxy are removed and the result comes back with `how: 'signal'`. A string abort reason `SIGINT`, `SIGHUP` or `SIGTERM` is reported as the result's `signal`
  * @property {AbortSignal} [hurry] aborting it during the 5 s wait sends SIGKILL at once (`sbx` does this on a second Ctrl-C)
  * @property {string} [agent] agent name (default `'agent'`)

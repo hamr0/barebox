@@ -842,9 +842,14 @@ describe('launch walls (needs bwrap)', { skip: NEED_SANDBOX }, () => {
     const r = await run(c);
     assert.equal(r.code, 99);
     assert.ok(!r.out.includes('command-ran'), 'the command never ran');
-    await new Promise((res) => setTimeout(res, 1000));
+    // Poll until nothing is left or 10 s pass: a slow teardown on a loaded host still ends clean.
     let left = '';
-    try { left = execFileSync('pgrep', ['-f', `[b]wrap.*${rt}/|[s]ocat.*TCP-LISTEN:3991,`], { encoding: 'utf8' }); } catch {}
+    for (const end = Date.now() + 10000; Date.now() < end;) {
+      left = '';
+      try { left = execFileSync('pgrep', ['-f', `[b]wrap.*${rt}/|[s]ocat.*TCP-LISTEN:3991,`], { encoding: 'utf8' }); } catch {}
+      if (left === '') break;
+      await new Promise((res) => setTimeout(res, 100));
+    }
     assert.equal(left, '', `processes left behind: ${left}`);
   });
 
