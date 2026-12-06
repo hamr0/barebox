@@ -367,7 +367,11 @@ async function run(args) {
   /** @type {Record<string, number>} */
   const SIGNUM = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
   const onStop = (/** @type {string} */ sig) => () => {
-    if (!stop.signal.aborted) { stop.abort(sig); return; }
+    if (!stop.signal.aborted) {
+      err('sbx: stopping the agent (up to 5 s; Ctrl-C again to kill it now)');
+      stop.abort(sig);
+      return;
+    }
     if (sig === 'SIGINT' && !hurry.signal.aborted) {
       err('sbx: second Ctrl-C: not waiting for the agent, killing it now');
       hurry.abort();

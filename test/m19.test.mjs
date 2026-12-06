@@ -260,6 +260,10 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
     await waitFor(() => r.out().includes('UP'), 'the agent to start');
     const t0 = Date.now();
     r.child.kill('SIGTERM');
+    let closedEarly = false;
+    r.closed.then(() => { closedEarly = true; }, () => {});
+    await waitFor(() => r.err().includes('sbx: stopping the agent (up to 5 s; Ctrl-C again to kill it now)'), 'the stopping line', 1000);
+    assert.equal(closedEarly, false, 'the stopping line prints before the run ends');
     const end = await r.closed;
     const took = end.at - t0;
     assert.equal(end.code, 143);
@@ -282,6 +286,7 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
     assert.equal(end.code, 130);
     assert.ok(took < 2000, `ended ${took} ms after the second Ctrl-C`);
     assert.match(r.err(), /second Ctrl-C: not waiting for the agent, killing it now/);
+    assert.equal(r.err().split('sbx: stopping the agent (up to 5 s; Ctrl-C again to kill it now)').length - 1, 1, 'the stopping line prints exactly once');
     await assertEnded(r, { how: 'signal', mark });
   });
 

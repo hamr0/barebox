@@ -100,7 +100,7 @@ barebox is a guardrail against mistakes and prompt-injected agents, not a securi
 A run lasts as long as the command you gave `sbx run`. It ends one way, whatever the cause: the command exits, a limit kills it, or you stop `sbx` (Ctrl-C, closing the terminal, `kill`).
 
 1. Every ask still waiting is refused at once, as `sbx ended` (not as your "no"); the agent sees the refusal.
-2. A stop sends SIGTERM to everything inside, waits 5 seconds, then SIGKILL. A second Ctrl-C does not wait.
+2. A stop sends SIGTERM to everything inside, waits 5 seconds, then SIGKILL. `sbx` says it is stopping and that a second Ctrl-C does not wait.
 3. The proxy closes and the live folder goes.
 4. `sbx` prints one end line and exits with the agent's code, or 130 (Ctrl-C), 129 (terminal closed) or 143 (`kill`) after a stop.
 
