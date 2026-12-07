@@ -113,7 +113,7 @@ exact `host:port` pairs, such as a local model server, past the wall.
 `run()` ends one way however it ends. Pass `signal` (an `AbortSignal`; `abort('SIGTERM')` names the
 signal) to stop it cleanly: every waiting ask is refused as `sbx ended`, the agent's processes get
 SIGTERM, SIGKILL after 5 s (`hurry`, a second `AbortSignal`, skips the wait). The result then has `how`
-(`exit` | `signal` | `limit`), `signal`, `graceMs`, `asksRefused`, `boxError` (the first `bwrap: ... Operation not permitted` or `Permission denied` line when the kernel or AppArmor refused to start the box, else `null`) and `changed` (whether the undo layer holds anything; the list is `diffOverlay`) and `kept` (the dir with the audit and
+(`exit` | `signal` | `limit`), `signal`, `graceMs`, `asksRefused`, `boxError` (bwrap's own `bwrap: ...` error line when bwrap reported that the command never ran, i.e. the kernel or AppArmor refused to start the box, else `null`) and `changed` (whether the undo layer holds anything; the list is `diffOverlay`) and `kept` (the dir with the audit and
 the undo layer: your own `runtime` dir unless you pass `kept`, else a new `<tmpdir>/barebox-<uid>/<agent>-default-<run id>`).
 A `runtime` you pass is emptied of `socks/`, `asks/`, `answers/` and `held/` at the end and kept
 (`ownsRuntime: true` removes it, as for one `run()` made itself).

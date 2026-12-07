@@ -214,6 +214,8 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   const args = [
     '--unshare-pid', '--unshare-uts', '--unshare-ipc', '--unshare-net',
     '--die-with-parent',
+    // bwrap writes `{"exit-code": N}` to fd 3 only when the command ran: run.js reads it to tell "never started".
+    '--json-status-fd', '3',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind', '/usr', '/usr',
     ...links.args,
@@ -346,7 +348,7 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     : { cmd: bwrapBin(), args: bwrapArgs, env: { PATH: '/usr/bin:/bin' } };
   // Only sbx hears the terminal's Ctrl-C and hang-up: the box has its own process group and stops
   // only through sbx's stop sequence. Not unref'd: sbx still waits for it.
-  const child = spawn(w.cmd, w.args, { stdio: ['ignore', 'pipe', 'pipe'], env: w.env, detached: true });
+  const child = spawn(w.cmd, w.args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env: w.env, detached: true });
   // No `.overlay` on the child: the tracing paper's address is one call,
   // `runtimePaths(runtime).overlay(agent)`, so there is nothing to keep in sync.
   return child;

@@ -104,6 +104,8 @@ A run lasts as long as the command you gave `sbx run`. It ends one way, whatever
 3. The proxy closes and the live folder goes.
 4. `sbx` prints one end line and exits with the agent's code, or 130 (Ctrl-C), 129 (terminal closed) or 143 (`kill`) after a stop.
 
+The sandbox runs in its own process group, so the terminal's Ctrl-C and hang-up reach only `sbx`, which then runs the steps above. A wrapper that signals `sbx`'s process group (`kill -- -<pgid>`) also reaches only `sbx`; the result is the same stop.
+
 ```
 done stopped by SIGINT (agent exit 143)
 kept: /tmp/barebox-1000/agent-default-20261206T0904Z-3f2a (cleared on reboot)

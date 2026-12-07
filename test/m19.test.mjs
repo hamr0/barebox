@@ -568,13 +568,16 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
 // and exits 1; the fake's absolute path is the one that runs, also when limits wrap it in systemd-run.
 describe('the box cannot start: bwrap says so (fake bwrap; needs unix sockets only)', { skip: UNIX ? false : 'needs unix sockets' }, () => {
   const LINE = 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted';
-  let root, home, proj, tmp, shim, shimNoNl, n = 0;
+  let root, home, proj, tmp, shim, shimNoNl, shimRan, shimNone, n = 0;
   before(() => {
     root = mkdtempSync('/tmp/bb-m19b-');
-    home = join(root, 'home'); proj = join(root, 'proj'); tmp = join(root, 'tmp'); shim = join(root, 'shim'); shimNoNl = join(root, 'shim-nonl');
-    for (const d of [home, proj, tmp, shim, shimNoNl]) mkdirSync(d, { recursive: true });
-    writeFileSync(join(shim, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\necho '${LINE}' >&2\nexit 1\n`);
+    home = join(root, 'home'); proj = join(root, 'proj'); tmp = join(root, 'tmp'); shim = join(root, 'shim'); shimNoNl = join(root, 'shim-nonl'); shimRan = join(root, 'shim-ran'); shimNone = join(root, 'shim-none');
+    for (const d of [home, proj, tmp, shim, shimNoNl, shimRan, shimNone]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(shim, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\necho '{ "child-pid": 1 }' >&3\necho '${LINE}' >&2\nexit 1\n`);
     chmodSync(join(shim, 'bwrap'), 0o755);
+    // The command ran and failed by itself: both documents on the status fd, then the same line on stderr.
+    writeFileSync(join(shimRan, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\necho '{ "child-pid": 1 }' >&3\necho '{ "exit-code": 1 }' >&3\necho '${LINE}' >&2\nexit 1\n`);
+    chmodSync(join(shimRan, 'bwrap'), 0o755);
     writeFileSync(join(shimNoNl, 'bwrap'), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 0.12.0"; exit 0; }\nprintf '%s' '${LINE}' >&2\nexit 1\n`);
     chmodSync(join(shimNoNl, 'bwrap'), 0o755);
   });
@@ -619,6 +622,24 @@ describe('the box cannot start: bwrap says so (fake bwrap; needs unix sockets on
     const r = await sbxFake(['run', '--', 'true'], '0', shimNoNl);
     assert.equal(r.code, 1, r.stderr);
     assert.match(r.stderr, new RegExp(`^sbx: the sandbox could not start: ${LINE}$`, 'm'));
+  });
+
+  it('the command ran (exit-code on the status fd) and printed the same line itself: no could-not-start line', { timeout: 60000 }, async () => {
+    const r = await sbxFake(['run', '--overlay', '--', 'true'], '1\n', shimRan);
+    assert.doesNotMatch(r.stderr, /could not start/);
+    assert.doesNotMatch(r.stderr, AA);
+    assert.match(r.stderr, /^bwrap: loopback: Failed RTM_NEWADDR/m);
+  });
+
+  it('a real box whose agent prints a bwrap-looking line and exits 0: no could-not-start line, undo line printed, boxError null', { timeout: 60000 }, async () => {
+    const cmd = ['bash', '-c', 'echo hi > f.txt; echo "bwrap: setting up uid map: Permission denied" >&2; exit 0'];
+    const r = await sbxFake(['run', '--overlay', '--', ...cmd], '0\n', shimNone);
+    assert.equal(r.code, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /could not start/);
+    assert.match(r.stderr, /^undo: changes waiting/m);
+    const j = await sbxFake(['run', '--overlay', '--json', '--', ...cmd], '0\n', shimNone);
+    const done = j.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.ev === 'done');
+    assert.equal(done.boxError, null);
   });
 
   for (const [what, content] of [['reads 0', '0\n'], ['file is missing', undefined]]) {
