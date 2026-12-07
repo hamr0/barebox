@@ -5,10 +5,10 @@
 // other test file uses; a test that needs a busy port holds it itself.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { portSupportError, openPorts } from '../src/ports.js';
@@ -186,6 +186,42 @@ describe('openPorts (no sandbox)', () => {
       assert.ok(mine.length > 0, `ss shows the listening socket: ${ss}`);
       assert.ok(mine.every((l) => l.includes(`pid=${child.pid},`) && !l.includes(`pid=${process.pid},`)), `only the child holds it: ${mine.join('\n')}`);
     } finally { child.kill('SIGKILL'); p.close(); }
+  });
+
+  // A named run whose sbx was SIGKILLed leaves its port files behind: the next run must still open the port.
+  // A child holds the fd (as the box does), so a real connection can reach the socket after the hand-over.
+  const reopens = async (dir, base) => {
+    const p = await openPorts({ runtime: dir, ports: [base] });
+    const child = spawn(process.execPath, ['-e', 'require("net").createServer(c=>c.end()).listen({fd:3},()=>console.log("READY"))'], { stdio: ['ignore', 'pipe', 'pipe', p.fds[0]] });
+    let out = '';
+    child.stdout.on('data', (c) => { out += c; });
+    try {
+      p.handOver();
+      await waitFor(() => out.includes('READY'), 'the child to listen');
+      assert.equal(await probe(join(dir, `p${base}.sock`)), 'ok');
+    } finally { child.kill('SIGKILL'); p.close(); }
+    assert.deepEqual(readdirSync(dir), []);
+  };
+
+  it('a leftover p<N>.sock from a killed run does not stop the port from opening', { timeout: 30000 }, async () => {
+    const dir = mkdtempSync('/tmp/bb-p-');
+    try {
+      const base = await freeRun(1);
+      writeFileSync(join(dir, `p${base}.sock`), '');
+      await reopens(dir, base);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a leftover p<N>.l socket file from a killed run does not stop the port from opening', { timeout: 30000 }, async () => {
+    const dir = mkdtempSync('/tmp/bb-p-');
+    try {
+      const base = await freeRun(1);
+      const stale = join(dir, `p${base}.l`);
+      // python exits without unlinking what it bound: a real socket file with nobody listening.
+      spawnSync('python3', ['-c', 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])', stale]);
+      assert.ok(statSync(stale).isSocket(), 'the setup left a socket file');
+      await reopens(dir, base);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

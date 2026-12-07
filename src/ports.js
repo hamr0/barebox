@@ -91,6 +91,10 @@ export async function openPorts({ runtime, ports }) {
     for (const box of ports) {
       const listenPath = join(runtime, `p${box}.l`);
       const link = join(runtime, `p${box}.sock`);
+      // A run killed with SIGKILL leaves these behind; this proxy holds the runtime's claim, so no live run owns them.
+      // rmSync with force ignores only a missing file; any other error throws to the caller.
+      fs.rmSync(listenPath, { force: true });
+      fs.rmSync(link, { force: true });
       const u = new net.Server();
       await new Promise((resolve, reject) => { u.once('error', reject); u.listen(listenPath, () => resolve(undefined)); });
       files.push(listenPath, link);
