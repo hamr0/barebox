@@ -19,10 +19,14 @@ import { bwrapUsable, hasBin } from './fixtures/probes.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/cli.js');
 
-/** A run of `n` free consecutive 127.0.0.1 ports (tried by listening, never assumed). @returns {Promise<number>} the first */
+/** Low end of the kernel's ephemeral range: ports below it are never handed to another test's port-0 listen or outgoing connect. */
+const EPHEMERAL_LOW = (() => {
+  try { return Number(readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8').trim().split(/\s+/)[0]) || 32768; } catch { return 32768; }
+})();
+/** A run of `n` free consecutive 127.0.0.1 ports below the ephemeral range (tried by listening, never assumed; a test uses at most base+10). @returns {Promise<number>} the first */
 async function freeRun(n) {
   for (let tries = 0; tries < 50; tries++) {
-    const base = 20000 + Math.floor(Math.random() * 30000);
+    const base = 20000 + Math.floor(Math.random() * (EPHEMERAL_LOW - 20 - 20000));
     const held = [];
     try {
       for (let i = 0; i < n; i++) {
@@ -316,6 +320,8 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
     const r = sbx(['run', '--port', String(base), '--', 'node', '-e', server]);
     try {
       await waitFor(() => r.out().includes('UP'), 'the ws server to start');
+      await waitFor(() => r.err().includes(`port ${base}: `), 'the port start line');
+      assert.ok(r.err().includes(`port ${base}: http://127.0.0.1:${base} `), `the port did not move: ${r.err()}`);
       const echoed = await new Promise((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${base}/`);
         const t = setTimeout(() => reject(new Error('websocket timed out')), 8000);
