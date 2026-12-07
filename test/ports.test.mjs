@@ -92,6 +92,9 @@ const request = (port, half, timeoutMs) => new Promise((resolve, reject) => {
   if (half) c.end('GET'); else c.write('GET');
 });
 
+/** The box's forwarding line for one fd and port, as src/ports.js writes it. */
+const boxSocat = (fd, port) => `socat -lf /dev/null -t 60 ACCEPT-FD:${fd},fork,shut-down TCP:127.0.0.1:${port}`;
+
 describe('portSupportError (the socat version rule)', () => {
   for (const [out, ok] of [['socat version 1.7.4.1 on Mar 1 2026', false], ['socat version 1.7.99.0', false], ['socat version 1.8.0.0 on x', true],
     ['socat version 1.8.1.3 on x', true], ['socat version 2.0.0.0', true], ['socat version 1.8.0', true], ['nonsense', false], ['', false]]) {
@@ -120,7 +123,7 @@ describe('openPorts (no sandbox)', () => {
       assert.equal(p.list[0].url, `http://127.0.0.1:${base}`);
       assert.equal(p.fds.length, 2);
       assert.ok(p.fds.every((f) => Number.isInteger(f) && f > 3));
-      assert.match(p.inner, new RegExp(`-t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base} & socat -lf /dev/null -t 60 ACCEPT-FD:5,fork,shut-down TCP:127.0.0.1:${base + 1} & $`));
+      assert.ok(p.inner.endsWith(`${boxSocat(4, base)} & ${boxSocat(5, base + 1)} & `), p.inner);
     } finally { p.close(); }
   });
 
@@ -456,7 +459,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
     /** After a run ended: the host port refuses, no ACCEPT-FD socat for that box port is left, the runtime dir state is as named. */
     async function assertGone(base, box = base) {
       assert.equal(await probe(base), 'ECONNREFUSED', 'the host port is closed');
-      assert.equal(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${box}$`), false, 'no forwarding socat is left');
+      assert.equal(await pgrep(`^${boxSocat(4, box)}$`), false, 'no forwarding socat is left');
     }
 
     it('after a normal end: no host port, no socat, the runtime dir gone', { timeout: 60000 }, async () => {
@@ -471,7 +474,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
       const base = await freeRun(1);
       const r = sbx(['run', '--port', String(base), '--', 'node', '-e', serverCode(base, 'M')]);
       await waitFor(() => r.out().includes('UP'), 'the server to start');
-      assert.equal(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`), true, 'the forwarding socat runs before the stop');
+      assert.equal(await pgrep(`^${boxSocat(4, base)}$`), true, 'the forwarding socat runs before the stop');
       assert.equal((await stop(r)).code, 143, r.err());
       await assertGone(base);
       assert.equal(existsSync(runtimeOf(r)), false);
@@ -485,7 +488,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
       r.child.kill('SIGKILL');
       await r.closed;
       try {
-        await waitFor(async () => !(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`)), 'the box to die with sbx');
+        await waitFor(async () => !(await pgrep(`^${boxSocat(4, base)}$`)), 'the box to die with sbx');
         await assertGone(base);
         // The known SIGKILL leftover: the files (as agent.sock is), swept with the runtime dir; no process listens on them.
         const left = readdirSync(rt).filter((f) => f.startsWith(`p${base}.`)).sort();
