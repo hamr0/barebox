@@ -342,6 +342,26 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
       assert.match(audit, /"swapped":true/);
     });
 
+    it('node inside prints no UNDICI-EHPA warning', async () => {
+      const out = capture();
+      const err = capture();
+      const res = await run({ proj, runtime: join(root, 'rt-ehpa'), stdout: out.stream, stderr: err.stream,
+        command: ['node', '-e', '1'] });
+      assert.equal(res.exit, 0, err.text());
+      assert.ok(!err.text().includes('UNDICI-EHPA'), err.text());
+    });
+
+    it("a user's env.set NODE_OPTIONS still applies and the UNDICI-EHPA warning stays off", async () => {
+      const out = capture();
+      const err = capture();
+      const res = await run({ proj, runtime: join(root, 'rt-ehpa2'), env: { set: { NODE_OPTIONS: '--max-old-space-size=123' } },
+        stdout: out.stream, stderr: err.stream,
+        command: ['node', '-e', 'console.log(process.env.NODE_OPTIONS, require("v8").getHeapStatistics().heap_size_limit < 300 * 2 ** 20)'] });
+      assert.equal(res.exit, 0, err.text());
+      assert.equal(out.text().trim(), '--max-old-space-size=123 --disable-warning=UNDICI-EHPA true');
+      assert.ok(!err.text().includes('UNDICI-EHPA'), err.text());
+    });
+
     it('run({ secrets }): a secret whose fromEnv variable is missing rejects naming the secret', async () => {
       await assert.rejects(() => run({ proj, command: ['true'], secrets: { NOPE_KEY: { fromEnv: 'BB_M5_NOT_SET', hosts: ['a.test'] } } }),
         (e) => e.message === 'secret NOPE_KEY: no value');

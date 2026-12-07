@@ -118,7 +118,7 @@ The GIF above is a scripted agent in real barebox, one unedited take. In a live 
 npm install barebox
 ```
 
-Linux. Node.js >= 22.21, `bwrap`, `socat` (1.8.0 or newer for `--port`), `openssl`; bubblewrap >= 0.11.0 for `--overlay` (Ubuntu 24.04 ships 0.9.0, and needs a one-time AppArmor step: see "Ubuntu 24.04" in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404)). Two dependencies, [bareguard](https://npmjs.com/package/bareguard) and [rwxmap](https://npmjs.com/package/rwxmap), pinned exactly. The `sbx` CLI comes with it; the API is in [`barebox.context.md`](barebox.context.md).
+Linux. Node.js >= 22.21 (also the Node an agent gets inside the box; a Node older than 20.11 that an agent switches to inside will not start, see `env` in the guide), `bwrap`, `socat` (1.8.0 or newer for `--port`), `openssl`; bubblewrap >= 0.11.0 for `--overlay` (Ubuntu 24.04 ships 0.9.0, and needs a one-time AppArmor step: see "Ubuntu 24.04" in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404)). Two dependencies, [bareguard](https://npmjs.com/package/bareguard) and [rwxmap](https://npmjs.com/package/rwxmap), pinned exactly. The `sbx` CLI comes with it; the API is in [`barebox.context.md`](barebox.context.md).
 
 ## bare suite
 

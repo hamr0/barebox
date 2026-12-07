@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Node programs inside the box no longer print the `UNDICI-EHPA` "EnvHttpProxyAgent is experimental" warning on every start. Only that one warning is silenced (through `NODE_OPTIONS`); your own `NODE_OPTIONS` from `env.set` or `env.pass` still applies.
 - A kept folder from `sbx run --overlay` can be removed with `rm -rf`: the kernel's mode-000 `work/work` scratch folder is emptied when the run ends. The undo layer is untouched (`sbx diff`, `commit` and `rollback` work as before).
 - A refused `sbx run` (for example `--name` with `SBX_RUNTIME` set, exit 2) no longer leaves an empty kept folder behind.
 - A card number used as a field name in a body no longer shows unmasked in an ask's effect lines.

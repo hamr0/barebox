@@ -267,6 +267,7 @@ This closes data sent to hosts you never chose, in `ask` and `auto`. It does not
 
 - `env.pass` refuses names that look like a secret (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`); put those under `secrets`.
 - To set a harmless variable whose name happens to match, such as `XKB_KEYMAP`, use `env.set`.
+- Inside the box, barebox adds `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` (after yours, if you set one), so Node does not print its "EnvHttpProxyAgent is experimental" warning on every start. The Node inside is your own (Node 22.21 or newer). If an agent switches to a Node older than 20.11 inside the box (for example with `nvm`), that Node refuses to start with `node: --disable-warning= is not allowed in NODE_OPTIONS`: use Node 20.11 or newer there, or set `env.set.NODE_OPTIONS` to a value that old Node accepts and live with the warning.
 
 ### profiles
 
