@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `sbx run --port <n>` (repeatable) opens a dev server running inside the sandbox on your machine's `127.0.0.1`: the same port number, or the next free one (up to ten tries). Each port prints `port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)` once it is open (with `--json`, a `{"ev":"port","box","host","url"}` event), and the audit gets one `port` note per port. Only your machine connects, the agent gets no new way out, and nothing stays open after the run ends. It needs socat 1.8.0 or newer; an older socat, or ten busy ports in a row, exits 2 before the box starts.
+
 ### Changed
 
 - The end line lists at most 100 refused hosts (`hosts refused (not in hosts.allow): [...] +N more refusals (see the audit)`); every refusal is still in the audit with its method and URL. The result's `hosts` gains `refusedMore` (the refusals past the 100 names), and the `--json` `hosts` event carries it too.

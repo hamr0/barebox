@@ -13,7 +13,7 @@
 // `--name <n>` names the sandbox (agent name + runtime dir, runtime.js namedRuntime) and
 // pending/approve/deny take `--name` instead of SBX_RUNTIME (both together: exit 2).
 //
-// sbx run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...]
+// sbx run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] [--port <n>]... -- <cmd> [...]
 // Runs one sandboxed agent start-to-finish in this process (project = cwd).
 // Two folders per run (M19): the live runtime dir (sockets, asks, answers, held bodies) is
 // SBX_RUNTIME when set, else a short temp dir (printed to stderr so a second terminal can
@@ -30,6 +30,10 @@
 // errors stay exit 2). SBX_UNSAFE_TEST_ALLOW_LOOPBACK=1 is a TEST-ONLY opt-in
 // (fixtures live on 127.0.0.1); production never sets it. SBX_UNSAFE_TEST_USERNS_FILE is the same
 // kind of TEST-ONLY opt-in: it points the AppArmor-restriction read (`apparmorRestricted`) at a fixture file.
+//
+// `--port <n>` (repeatable, M20) opens the box's port n on the host's 127.0.0.1 (the same number, else the next free
+// one, ten tries) so a dev server inside shows in your browser; it needs socat 1.8.0+. One line per port at the start
+// (with --json one `{"ev":"port","box","host","url"}` event). Ten busy ports in a row, or an older socat: exit 2.
 //
 // sbx diff --run <kept dir> | --name <n> [--agent <name>] | commit (same, --skip-conflicts) | rollback
 // Reviews the M4 tracing paper of one run's kept dir (`--run`), or the newest of a name (`--name`):
@@ -48,12 +52,13 @@ import { run as sandboxRun, endText } from './run.js';
 import { hitLine, startLine } from './limits.js';
 import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail, askUrl } from './prompt.js';
 import { DEFAULT_POLL_MS, writeTmpFile } from './holds.js';
+import { assertPortSupport } from './ports.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
 import { assertAgentName, createRuntime, endRuntime, isInside, keptDir, keptParent, namedRuntime, newestKept, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
 
 // Seconds a held request waits when no one is at a terminal and neither --hold nor holdTimeoutSec is set.
 const HOLD_NO_TERMINAL_SEC = 180;
-const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...] | pending [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | diff|rollback --run <kept dir> | --name <n> | commit --run <kept dir> | --name <n> [--skip-conflicts]  (pending/approve/deny: --name replaces SBX_RUNTIME; diff/commit/rollback find a run by --run <kept dir> or by --name <n> (that name\'s newest run), never by SBX_RUNTIME; --agent stays for them)';
+const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] [--port <n>]... -- <cmd> [...] | pending [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | diff|rollback --run <kept dir> | --name <n> | commit --run <kept dir> | --name <n> [--skip-conflicts]  (pending/approve/deny: --name replaces SBX_RUNTIME; diff/commit/rollback find a run by --run <kept dir> or by --name <n> (that name\'s newest run), never by SBX_RUNTIME; --agent stays for them)';
 
 /** Hold ids the CLI accepts: `h<n>` only. Anything else is a usage error, never a path. */
 const HOLD_ID_RE = /^h\d+$/;
@@ -253,7 +258,7 @@ async function run(args) {
   if (sep < 0) usage();
   const flags = args.slice(0, sep);
   const command = args.slice(sep + 1);
-  /** @type {{ name?: string, mode?: string, profile?: string, hold?: string, json?: boolean, overlay?: boolean }} */
+  /** @type {{ name?: string, mode?: string, profile?: string, hold?: string, json?: boolean, overlay?: boolean, port?: string[] }} */
   let values;
   try {
     ({ values } = parseArgs({
@@ -265,6 +270,7 @@ async function run(args) {
         hold: { type: 'string' },
         json: { type: 'boolean' },
         overlay: { type: 'boolean' },
+        port: { type: 'string', multiple: true },
       },
       strict: true,
       allowPositionals: false,
@@ -291,6 +297,12 @@ async function run(args) {
     process.exit(2);
   }
   if (!command.length) usage();
+  // M20: each --port is a whole number 1-65535 (a repeat is one port); an old socat is refused before anything starts.
+  const ports = [...new Set((values.port ?? []).map((v) => (/^\d{1,5}$/.test(v) ? Number(v) : 0)))];
+  if (ports.some((p) => p < 1 || p > 65535)) usage();
+  if (ports.length) {
+    try { assertPortSupport(); } catch (e) { err(e instanceof Error ? e.message : String(e)); process.exit(2); }
+  }
   const json = values.json ?? false;
   // A person at this terminal (stdin and stderr are TTYs, not --json) answers
   // holds here; the file channel stays on, so `sbx approve` still works too.
@@ -393,6 +405,13 @@ async function run(args) {
       ...(cfg.heldBodyMaxMB ? { heldBodyMaxBytes: cfg.heldBodyMaxMB * 1048576 } : {}),
       unsafeTestOnly: { allowLoopback: process.env.SBX_UNSAFE_TEST_ALLOW_LOOPBACK === '1' },
       overlay,
+      ports,
+      onPorts: (list) => {
+        for (const p of list) {
+          if (json) out(JSON.stringify({ ev: 'port', box: p.box, host: p.host, url: p.url }));
+          else err(`port ${p.box}: ${p.url} (${p.host === p.box ? '' : `${p.box} was busy; `}the page runs in your browser, outside the box)`);
+        }
+      },
       ...(cfg.limits ? { limits: cfg.limits } : {}),
       onLimits: (info) => {
         if (json) out(JSON.stringify({ ev: 'limits', ...info }));
@@ -413,7 +432,8 @@ async function run(args) {
     if (ownsRuntime) { try { endRuntime(runtime, true); } catch {} }
     try { fs.rmdirSync(kept); } catch {}
     err(`run failed: ${named(name, e instanceof Error ? e.message : String(e))}`);
-    process.exitCode = 1;
+    // Ten busy ports in a row is a usage problem, found before the box starts.
+    process.exitCode = /** @type {any} */ (e)?.code === 'SBX_PORTS_BUSY' ? 2 : 1;
     return;
   } finally {
     for (const [sig, fn] of handlers) process.off(sig, fn);

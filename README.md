@@ -36,6 +36,7 @@
 npm install -g barebox
 sbx run -- claude -p "your task"       # auto mode: reads pass, sends ask (the agent gets no terminal, so -p)
 sbx run --mode ask --overlay -- node agent.js   # --overlay: file writes land on an undo layer
+sbx run --port 3000 -- npm run dev      # open the dev server inside at http://127.0.0.1:3000 on your machine
 sbx diff --run <kept dir> && sbx commit --run <kept dir>   # keep the changes, or: sbx rollback --run <kept dir>
 ```
 
@@ -117,7 +118,7 @@ The GIF above is a scripted agent in real barebox, one unedited take. In a live 
 npm install barebox
 ```
 
-Linux. Node.js >= 22.21, `bwrap`, `socat`, `openssl`; bubblewrap >= 0.11.0 for `--overlay` (Ubuntu 24.04 ships 0.9.0, and needs a one-time AppArmor step: see "Ubuntu 24.04" in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404)). Two dependencies, [bareguard](https://npmjs.com/package/bareguard) and [rwxmap](https://npmjs.com/package/rwxmap), pinned exactly. The `sbx` CLI comes with it; the API is in [`barebox.context.md`](barebox.context.md).
+Linux. Node.js >= 22.21, `bwrap`, `socat` (1.8.0 or newer for `--port`), `openssl`; bubblewrap >= 0.11.0 for `--overlay` (Ubuntu 24.04 ships 0.9.0, and needs a one-time AppArmor step: see "Ubuntu 24.04" in [the guide](https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404)). Two dependencies, [bareguard](https://npmjs.com/package/bareguard) and [rwxmap](https://npmjs.com/package/rwxmap), pinned exactly. The `sbx` CLI comes with it; the API is in [`barebox.context.md`](barebox.context.md).
 
 ## bare suite
 

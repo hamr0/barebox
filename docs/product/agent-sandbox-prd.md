@@ -249,18 +249,33 @@ Also out of scope: Windows and WSL2 (Dec 6, user: no Windows to test on), macOS.
 
 Need: confirmed Dec 6 with a real run. A web server inside `sbx run` answered inside (`inside: 200`); from the host the same port got connection refused (curl exit 7), and nothing listened on it. The sandbox has no network of its own (`--unshare-net`, `src/launcher.js:213`; section 5 "localhost"), so an agent building a web app cannot show it to you. Seen in hermitbox (`box.expose(port)`), Dec 5.
 
-Sketch: `sbx run --port 3000` makes the host's `127.0.0.1:3000` reach the box's port 3000, inbound only, through the same socat and unix socket pattern the proxy door already uses. The agent gets no new way out.
+How it works: the proxy door in reverse. Inside the box, one more socat line (same kind as the door's) accepts on a unix socket under /run/sbx and connects to the box's own `127.0.0.1:<port>`; outside, `sbx` runs one Node server per port on the host's `127.0.0.1`, piping each connection to that socket. Only the host opens connections; the agent gets no new way out. No new dependency (socat is already required). It ends with the run, like everything else.
 
-Open questions:
+Decisions (Dec 7, user; round 1, checked against "simple over clever"):
 
-1. Flag only, or a config key too. Recommended: flag only (a port is per run, like `--name`); repeatable for several ports; same number on both sides.
-2. Host side bound to `127.0.0.1` only. Recommended: yes, never `0.0.0.0`.
-3. Host port already in use. Recommended: exit 2 with a clear message before the box starts.
-4. A page the agent serves runs in your browser, outside the box and its doorman, so it can reach the internet directly. Recommended: say so in plain words in the docs and on the start line; no filter.
+1. Flag only: `sbx run --port 3000`, repeatable for several ports (`--port 3000 --port 5173`). No config key: a port belongs to one run, like `--name`.
+2. Same number, or the next free one. `sbx` tries the same number on the host; when it is taken, the next (3001, 3002, ...), up to 10 tries, deciding by trying to listen (`EADDRINUSE`), never by a check first (that races). Inside, the agent's port stays the number it asked for, so the agent never needs to know. No `host:box` mapping syntax.
+3. Host side bound to `127.0.0.1` only, never `0.0.0.0` (user: "localhost 127 is sound").
+4. Ten busy ports in a row: exit 2 before the box starts, naming the ports tried.
+5. One start line per port with the real address: `port 3000: http://127.0.0.1:3001 (the page runs in your browser, outside the box)`. The why (the page's scripts reach the internet from your browser, outside barebox's checks) goes in the guide. No filter.
+6. Out of scope: the library API (`run({ ports })` later if someone needs it), `0.0.0.0` binds, port ranges, public URLs or tunnels, the box reaching host services, and waiting for the agent's server (nothing listening inside: the browser gets a refused connection; reload).
+
+7. The listening socket is made outside the box and handed in (POC option B, Dec 7, user: "B"). `sbx` creates the unix socket on the host and passes its open fd into the box (bwrap keeps inherited fds); inside, `socat ACCEPT-FD:3,fork,shut-down TCP:127.0.0.1:<port>` serves it. The agent gets no writable host path. Without `shut-down` every connection closes about 500 ms late (POC). The host side must never accept on that fd: the POC hard-links the socket and closes Node's server (Node 22 has no public way to hand a listening fd to a child; it uses `server._handle.fd`); a test pins it.
+
+   Rejected, option A (a host dir bound writable into the box, socat `UNIX-LISTEN` inside): the agent can replace its socket with a symlink to any unix socket the user can reach, and the host then connects the browser there, both ways (POC: the host client got the decoy's reply). On the dev machine `/run/docker.sock` is writable by the user and speaks HTTP (`_ping` -> `OK`), so a page the agent serves could drive Docker from the user's browser: a way out of the box. A check before connect races. The agent could also fill the dir up to its memory limit and leave it after SIGKILL.
+
+POC (Dec 7, scratchpad m20poc, bwrap 0.12.0, socat 1.8.1.3, Node 22.22): GO. The forward works (body marker, both options); no new way out (inside to a host-only listener and to 1.1.1.1 both exit 7, same as with no forward; `--share-net` shows the check can fail); start cost 0.3-0.4 ms (median of 10, quiet machine: 7.0 ms none, 7.4 ms B); a WebSocket passes; nothing listening inside gives the browser exit 52 (empty reply) at once; after a normal end and a stop no host listener or socat is left; after SIGKILL of `sbx` the box dies (die-with-parent) and only the socket file stays until the runtime sweep, as agent.sock does today. Host-side connections must be async (a sync client in the same process deadlocks). socat: `ACCEPT-FD` is new in socat 1.8.0.0 (its CHANGES file, `V 1.8.0.0`; `shut-down` since 1.7.1.0). Ubuntu 24.04 ships 1.8.0.0 and 26.04 ships 1.8.1.1 (launchpad, Dec 7), so CI has it; older distros (socat 1.7.x) do not. Only `--port` needs it: without it, `--port` should exit 2 before the box starts, naming the socat version needed (as `--overlay` does for bwrap 0.11), and runs without `--port` are unchanged. The CI run is the proof on 1.8.0.0.
+
+Round 2 (Dec 7, user: "recs"):
+
+8. socat older than 1.8.0 with `--port`: exit 2 before the box starts, `--port needs socat 1.8.0 or newer (this machine has X)`; runs without `--port` are unchanged.
+9. Start line per port, printed only once the host port is open: `port 3000: http://127.0.0.1:3000 (the page runs in your browser, outside the box)`; when it moved, `port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)`.
+10. `--json`: one event per port at the start, `{"ev":"port","box":3000,"host":3001,"url":"http://127.0.0.1:3001"}`; nothing per connection.
+11. Audit: one note per port at the start (box and host port); nothing per connection (opening the page is the user's act, not the agent's).
+12. Tests that can fail: the page reaches the server; the agent reaches nothing new; next free port; ten busy ports exit 2; old socat exit 2; a WebSocket passes; nothing listening is left after a normal end, a stop and a SIGKILL; the private Node fd line is pinned by its own test.
 
 POC (module 0): the riskiest assumption is that a host-to-box forward works through bwrap's network namespace with the existing socat pattern, opens no new outbound path, costs no measurable start time, and leaves no listener behind after the run, SIGKILL included.
 
-Out of scope: `0.0.0.0` binds, port ranges, public URLs or tunnels, forwarding from the box to host services.
 
 ### Not sorted
 

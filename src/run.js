@@ -34,6 +34,7 @@ import { launch } from './launcher.js';
 import { upperIsEmpty, emptyDir, DEFAULT_IGNORE } from './overlay.js';
 import { MODES, gateFor } from './policy.js';
 import { loadSecrets } from './secrets.js';
+import { openPorts } from './ports.js';
 import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './limits.js';
 
 // How long the agent gets after SIGTERM before SIGKILL, and how long a refused ask's answer gets to reach the agent first.
@@ -130,6 +131,8 @@ function signalAll(pids, sig) {
  * @property {string[]} [overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
  * @property {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [limits] M18: the sandbox's size limits, the config `limits` shape (`memoryMB` may not exceed the host's RAM: the run rejects before run() makes any runtime dir; `sbx run` makes its own first); missing values take the defaults (memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes); `null` runs unlimited. Set in a systemd user scope; where the host cannot, the run goes ahead unlimited and the result says why
  * @property {(info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void} [onLimits] called once before the sandbox starts with whether limits are applied (the numbers, or the reason they are off)
+ * @property {number[]} [ports] M20, used by `sbx run --port`: box ports to open from the host. Each opens on the host's `127.0.0.1` at the same number or the next free one (ten tries); the box's own server stays on the number asked for. Rejects when ten in a row are busy (error `code` `SBX_PORTS_BUSY`)
+ * @property {(list: { box: number, host: number, url: string }[]) => void} [onPorts] called once the host ports are open, before the sandbox starts, with where each opened
  */
 
 /**
@@ -162,6 +165,8 @@ function signalAll(pids, sig) {
  * @param {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [opts.limits] M18 size limits; see {@link RunOptions}
  * @param {((info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void)|null} [opts.onLimits] called once before the sandbox starts; see {@link RunOptions}
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
+ * @param {number[]} [opts.ports] M20 box ports to open from the host; see {@link RunOptions}
+ * @param {((list: { box: number, host: number, url: string }[]) => void)|null} [opts.onPorts] called once the host ports are open; see {@link RunOptions}
  * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[], refusedMore: number }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit }, boxError: string|null }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14; `refused` holds at most 100 names, `refusedMore` counts the refusals past them), the limits (M18: whether they applied, why not, and which were hit), and `boxError` (the last `bwrap: ` line the box wrote to stderr, set only when bwrap's status fd reported no exit of the command, else null: the box never started, so nothing of the agent ran; the stderr you get is not changed)
  * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus whether the undo layer changed).
  * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an undo layer that cannot be read at the end. The agent's own nonzero exit is returned as `exit`, never thrown.
@@ -172,7 +177,7 @@ function signalAll(pids, sig) {
 export async function run({ proj, command, mode = 'auto', onAsk = null,
   onEvent = null, runtime = null, kept = null, ownsRuntime, signal = null, hurry = null, agent = 'agent', timeoutMs, heldBodyMaxBytes,
   allowLocal = [], floor = null, hosts = null, labels = null, unsafeTestOnly = null, stdout = null, stderr = null,
-  overlay = false, overlayIgnore, secrets = null, env = null, limits, onLimits = null }) {
+  overlay = false, overlayIgnore, secrets = null, env = null, limits, onLimits = null, ports = [], onPorts = null }) {
   if (typeof proj !== 'string' || !proj) throw new Error('run: proj must be a non-empty string');
   if (!fs.existsSync(proj)) throw new Error(`run: proj does not exist: ${proj}`);
   if (!Array.isArray(command) || !command.length) {
@@ -259,18 +264,28 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   let boxError = null;
   /** @type {import('./limits.js').LimitsHit} */
   let hit = { memory: false, processes: 0 };
+  /** @type {Awaited<ReturnType<typeof openPorts>>|null} */
+  let opened = null;
   let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]), refusedMore: 0 };
   // The abort's reason, when the caller named a signal (`sbx` passes `SIGINT`, `SIGHUP`, `SIGTERM`).
   const stoppedBy = () => (typeof signal?.reason === 'string' && /^SIG[A-Z0-9]+$/.test(signal.reason) ? signal.reason : null);
   try {
     proxy.note({ ev: 'start', note: 'start', kept: keep, mode, undo: overlay });
     sock = proxy.addAgent(agent);
+    // Host side first (before the abort check: no await may sit between that check and the abort listener): a
+    // busy run of ports fails here, before the box exists.
+    if (ports.length) {
+      opened = await openPorts({ runtime: rt, ports });
+      for (const p of opened.list) proxy.note({ ev: 'port', note: 'port', box: p.box, host: p.host });
+      onPorts?.(opened.list);
+    }
     if (signal?.aborted) {
       // Stopped while starting: nothing was launched, so there is nothing to wait for.
       how = 'signal';
       asksRefused = await proxy.refuseHolds();
     } else {
       const child = launch({
+        ports: opened,
         runtime: rt, kept: keep, agent, proj, command,
         socket: sock, caFile: proxy.caFile,
         overlay, overlayIgnore, maskDirs: labels?.dirs ?? [],
@@ -346,6 +361,7 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
     // The sandbox is gone: end the agent's holds as client gone now, not
     // as 'sbx ended' if close() beats the sockets' async 'close'.
     if (sock) proxy.removeAgent(agent);
+    opened?.close();
     hostsSeen = proxy.hostsReport();
     if (how === 'exit' && hit.memory) how = 'limit';
     const endHow = exit === undefined && how !== 'signal' ? 'error' : how;

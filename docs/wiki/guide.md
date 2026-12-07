@@ -151,6 +151,20 @@ sudo apparmor_parser -r /etc/apparmor.d/barebox-bwrap
 
 **What was tested.** On GitHub's `ubuntu-24.04` runner, with the setting still 1, this profile made apt's bwrap 0.9.0 and a 0.12.0 in `/usr/local/bin` run plain, and the 0.12.0 run with `--overlay`. Not tested: a desktop 24.04, a reboot, a real agent. barebox never changes AppArmor or sysctls itself.
 
+## Open a dev server
+
+A web server the agent starts inside the sandbox is not reachable from your machine: the sandbox has no network of its own. `sbx run --port 3000 -- <cmd>` opens the box's port 3000 on your machine's `127.0.0.1`; repeat the flag for more ports (`--port 3000 --port 5173`). If 3000 is taken on your side, `sbx` uses the next free number (up to ten tries) and says so:
+
+```
+port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)
+```
+
+Inside, the agent's server keeps the number it asked for. With `--json` each port is one `{"ev":"port","box":3000,"host":3001,"url":"http://127.0.0.1:3001"}` event, and the audit gets one `port` note per port.
+
+**Why the page runs outside the box.** Your browser opens the page, so the page's own scripts reach the internet from your browser, past barebox's checks. Only open what you would open anyway.
+
+**What it does not open.** Only your machine can connect, and only to the ports you name (never `0.0.0.0`); the agent gets no new way out. Nothing is checked per connection. If nothing listens inside yet, the browser shows a refused or empty connection: reload once the server is up. Ten busy ports in a row, or socat older than 1.8.0 (Ubuntu 24.04 ships 1.8.0.0), end with exit 2 before the box starts.
+
 ## File changes: the undo layer
 
 Without `--overlay` the project is read-only to the agent. With it, the agent's file writes land on a layer above your project, in the run's kept folder. The end line says `undo: changes waiting` or `undo: no changes` (it only checks; the list is `sbx diff`). When the run ends:

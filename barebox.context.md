@@ -131,10 +131,10 @@ const { exit, asks, audit, changed, runtime, hosts } = await run({
 ```
 
 ```bash
-sbx run [--name <n>] [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--json] [--overlay] -- <cmd> [...]
+sbx run [--name <n>] [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--json] [--overlay] [--port <n>]... -- <cmd> [...]
 ```
 
-`sbx run` uses the current directory as the project and `--name`'s runtime or
+`--port <n>` (repeatable) opens the box's port n on the host's `127.0.0.1` so a dev server inside shows in your browser: the same number, else the next free one (ten tries), and `port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)` prints per port once it is open (`--json`: one `{"ev":"port","box","host","url"}` event). It needs socat 1.8.0 or newer (exit 2 otherwise, and when ten ports in a row are busy). `sbx run` uses the current directory as the project and `--name`'s runtime or
 `SBX_RUNTIME` as the live runtime dir (a short temp dir otherwise, printed on stderr; it goes when the run ends, and a named or `SBX_RUNTIME` dir keeps its place but is emptied). Each run also has a kept dir, `<agent>-<profile>-<run id>` under `runsDir` (default `<tmpdir>/barebox-<uid>`), holding the audit and the undo layer; the undo layer is opt-in (`--overlay`; bubblewrap older than 0.11.0 fails the run with a message). Ctrl-C, SIGHUP and SIGTERM end the run the same way as the command's own exit: waiting asks are refused as `sbx ended`, the agent gets SIGTERM, SIGKILL after 5 s (`sbx` says it is stopping and that a second Ctrl-C does not wait), the live dir goes and one end line prints (`done exit N` or `done stopped by SIGINT (agent exit N)`, then `kept: <dir>` and, with `--overlay`, `undo: changes waiting — review with: sbx diff --run <dir>` or `undo: no changes`); `sbx` exits 128 + the signal (130, 129, 143), else the agent's code. With a
 terminal it asks each held request in place (see above); without one, or with `--json`, it
 prints an `ask` line when a request parks. Either way a `decided` line follows when it ends,
