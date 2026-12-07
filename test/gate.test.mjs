@@ -623,7 +623,7 @@ describe('a plain check object', () => {
 });
 
 describe('close and removeAgent with requests inside a gate check', () => {
-  it('close() returns with requests waiting in the line, which end 403 proxy closing', { timeout: 30000 }, async () => {
+  it('close() returns with requests waiting in the line, which end 403 sbx ended', { timeout: 30000 }, async () => {
     await withProxy({ mode: 'auto' }, async (t) => {
       const first = t.send('plain', Buffer.from('m=0'));
       await t.parked();
@@ -635,7 +635,7 @@ describe('close and removeAgent with requests inside a gate check', () => {
       for (const r of [first, ...waiting]) {
         const out = await Promise.race([r.done, nap(3000).then(() => ({ status: 'none' }))]);
         assert.equal(out.status, 403, 'each request got its 403 before the sockets went');
-        assert.match(out.body.toString(), /proxy closing/);
+        assert.match(out.body.toString(), /sbx ended/);
       }
       assert.deepEqual(t.heldFiles(), []);
     });

@@ -251,7 +251,7 @@ export function normalizeDecision(input, { approveAlias = false } = {}) {
  * @param {OnEvent|null} [opts.onEvent] event callback: `{ type: 'ask' }` on park, `{ type: 'decided' }` on settle or abandon
  * @param {(entry: object) => void} opts.onApprove forward the parked request upstream
  * @param {(entry: object, reason: string, answered: boolean, timedOut: boolean) => void} opts.onDeny refuse the parked request; `answered`: a person's answer or the hold timeout ended it (not a cancel, a close or a channel failure); `timedOut`: the hold timeout ended it (so `answered && !timedOut` is a person's answer)
- * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, wait: (agent: string) => (() => void)|null, pending: () => HeldRequest[], close: () => void }} queue handle
+ * @returns {{ add: (entry: object) => string|null, dropBody: (id: string) => void, reserve: (agent: string, cbs: { onReady: () => void, onExpire: (reason: string, answered?: boolean, timedOut?: boolean) => void }) => { state: 'now'|'queued'|'full', id: string, arrivedAt: number, cancel: () => void }, abandon: (id: string) => void, abandonSocket: (sock: object) => void, wait: (agent: string) => (() => void)|null, pending: () => HeldRequest[], close: () => number }} queue handle (`close` refuses every parked and waiting ask as `sbx ended` and returns how many)
  */
 export function createHolds({ log, timeoutMs = 120000,
   maxBody = DEFAULT_HOLD_MAX_BODY, runtime = null, onAsk = null, pollMs = DEFAULT_POLL_MS,
@@ -694,6 +694,7 @@ export function createHolds({ log, timeoutMs = 120000,
 
     close() {
       if (pollTimer) clearInterval(pollTimer);
+      let refused = queue.size;
       for (const s of [...slots.values()]) {
         const handles = [...s.line];
         if (s.holder && !('parked' in s.holder)) handles.push(s.holder);
@@ -703,12 +704,14 @@ export function createHolds({ log, timeoutMs = 120000,
           if (hst.timer) clearTimeout(hst.timer);
           hst.timer = null;
           hst.done = true;
-          hst.onExpire('proxy closing');
+          refused++;
+          hst.onExpire('sbx ended');
         }
       }
       slots.clear();
       // settle() removes each ask file: `sbx pending` never lists a dead queue's holds.
-      for (const [id] of [...queue]) settle(id, false, 'proxy closing');
+      for (const [id] of [...queue]) settle(id, false, 'sbx ended');
+      return refused;
     },
   };
 

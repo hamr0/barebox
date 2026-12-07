@@ -737,7 +737,7 @@ export function createProxy(opts) {
         slot.cancel();
         refuse(why, status);
       };
-      if (closed) { refuse('proxy closing'); return; }
+      if (closed) { refuse('sbx ended'); return; }
       if (!sock || sock.destroyed) { refuse('client gone'); return; }
       const slot = queue.reserve(agent, {
         onReady: () => stream(),
@@ -1394,14 +1394,18 @@ export function createProxy(opts) {
     try { fs.unlinkSync(runtimePaths(runtime).socket(name)); } catch {}
   }
 
-  async function close() {
+  /**
+   * End every ask now, parked or waiting, as denied `sbx ended`, and refuse new requests the same way:
+   * the agent is still running and sees the refusal. Waits (never forever) for the refused requests'
+   * 403 and last log lines. Safe to call again; `close()` calls it.
+   *
+   * @returns {Promise<number>} how many asks were refused (0 on a second call)
+   */
+  async function refuseHolds() {
     closed = true;
-    tcp?.close();
-    for (const [, srv] of agentServers) srv.close();
-    agentServers.clear();
     // Parked holds settle as denied (guarded writes), timers cleared,
     // ask files removed, sweeper stopped — all inside holds.close().
-    holds?.close();
+    const refused = holds ? holds.close() : 0;
     // Requests inside a gate check now end on their own (holds.close() refused
     // their asks, parked or waiting): wait for their 403 and last log lines BEFORE the
     // sockets go, but never forever (a wedged gate must not wedge close).
@@ -1415,29 +1419,47 @@ export function createProxy(opts) {
       ]);
       clearTimeout(cap);
     }
-    for (const up of upstreams) { try { up.destroy(); } catch {} }
-    upstreams.clear();
-    for (const s of clients) { try { s.destroy(); } catch {} }
-    clients.clear();
-    server.close();
-    // Lines logged from here on are dropped; the ones in flight are awaited,
-    // but never forever (a wedged disk must not wedge close).
-    logClosing = true;
-    if (pendingLog.size) {
-      /** @type {ReturnType<typeof setTimeout>|undefined} */
-      let cap;
-      await Promise.race([
-        Promise.allSettled([...pendingLog]),
-        new Promise((resolve) => { cap = setTimeout(resolve, 3000); }),
-      ]);
-      clearTimeout(cap);
-    }
-    releaseClaim();
+    return refused;
+  }
+
+  /** @type {Promise<void>|null} */
+  let closing = null;
+  /** The one end of the proxy; a second call returns the first's promise. @returns {Promise<void>} */
+  function close() {
+    closing ??= (async () => {
+      closed = true;
+      tcp?.close();
+      for (const [, srv] of agentServers) srv.close();
+      agentServers.clear();
+      await refuseHolds();
+      for (const up of upstreams) { try { up.destroy(); } catch {} }
+      upstreams.clear();
+      for (const s of clients) { try { s.destroy(); } catch {} }
+      clients.clear();
+      server.close();
+      // Lines logged from here on are dropped; the ones in flight are awaited,
+      // but never forever (a wedged disk must not wedge close).
+      logClosing = true;
+      if (pendingLog.size) {
+        /** @type {ReturnType<typeof setTimeout>|undefined} */
+        let cap;
+        await Promise.race([
+          Promise.allSettled([...pendingLog]),
+          new Promise((resolve) => { cap = setTimeout(resolve, 3000); }),
+        ]);
+        clearTimeout(cap);
+      }
+      releaseClaim();
+    })();
+    return closing;
   }
 
   return {
     ready,
     close,
+    refuseHolds,
+    /** One audit line in bareguard's shape (`verdict` is `fact.ev`); written before `close()` returns. @param {Record<string, unknown>} fact */
+    note: (fact) => { log(fact); },
     addAgent,
     removeAgent,
     pending: () => (holds ? holds.pending() : []),

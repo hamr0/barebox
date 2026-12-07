@@ -181,9 +181,9 @@ describe('createTerminalPrompt', () => {
     assert.ok(!out().includes('✓'), out());
   });
 
-  it('a y typed then decided client gone / proxy closing prints the agent-gone and sandbox-closed lines', async () => {
+  it('a y typed then decided client gone / sbx ended prints the agent-gone and sbx-ended lines', async () => {
     const { input, p, out } = setup();
-    for (const [id, reason, line] of [['h1', 'client gone', '✗ agent gone (denied)'], ['h2', 'proxy closing', '✗ sandbox closed (denied)']]) {
+    for (const [id, reason, line] of [['h1', 'client gone', '✗ agent gone (denied)'], ['h2', 'sbx ended', '✗ sbx ended (denied)']]) {
       p.ask(ask({ id }));
       input.write('y\n');
       await tick();
@@ -306,8 +306,8 @@ describe('createTerminalPrompt', () => {
     p.decided({ id: 'h4', decision: 'deny', reason: 'nope' });
     assert.ok(out().endsWith('\n✗ answered elsewhere (nope)\n'), JSON.stringify(out()));
     p.ask(ask({ id: 'h5' }));
-    p.decided({ id: 'h5', decision: 'deny', reason: 'proxy closing' });
-    assert.ok(out().endsWith('\n✗ sandbox closed (denied)\n'), JSON.stringify(out()));
+    p.decided({ id: 'h5', decision: 'deny', reason: 'sbx ended' });
+    assert.ok(out().endsWith('\n✗ sbx ended (denied)\n'), JSON.stringify(out()));
   });
 
   it('the verdict for our own answer prints once; a repeated decided prints nothing', async () => {
@@ -452,7 +452,7 @@ describe('color', () => {
     assert.ok(!raw.includes('\x1b'), 'only the known paint sequences are present');
   });
 
-  it('→ sent dim; allowed bold green, denied bold red; timed out / agent gone / sandbox closed red; elsewhere plain', async () => {
+  it('→ sent dim; allowed bold green, denied bold red; timed out / agent gone / sbx ended red; elsewhere plain', async () => {
     const input = new PassThrough();
     const chunks = [];
     const p = createTerminalPrompt({ input, output: { write: (s) => { chunks.push(s); } }, answer: () => {}, color: true });
@@ -468,8 +468,8 @@ describe('color', () => {
     assert.ok(seen().includes(`\n${R}✗ timed out (denied)${X}\n`), seen());
     p.ask(ask({ id: 'h4' })); p.decided({ id: 'h4', decision: 'deny', reason: 'client gone' });
     assert.ok(seen().includes(`\n${R}✗ agent gone (denied)${X}\n`), seen());
-    p.ask(ask({ id: 'h5' })); p.decided({ id: 'h5', decision: 'deny', reason: 'proxy closing' });
-    assert.ok(seen().includes(`\n${R}✗ sandbox closed (denied)${X}\n`), seen());
+    p.ask(ask({ id: 'h5' })); p.decided({ id: 'h5', decision: 'deny', reason: 'sbx ended' });
+    assert.ok(seen().includes(`\n${R}✗ sbx ended (denied)${X}\n`), seen());
     p.ask(ask({ id: 'h6' })); p.decided({ id: 'h6', decision: 'allow', reason: 'cli' });
     assert.ok(seen().includes('\n✓ answered elsewhere (allowed)\n'), seen());
   });

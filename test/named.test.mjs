@@ -136,23 +136,28 @@ describe('sbx --name (CLI)', () => {
   });
 
   describe('sandboxed', { skip: CAN_RUN ? false : 'needs bwrap, unix sockets, socat, curl' }, () => {
-    it('run --name t1 --overlay, a second run is refused naming rollback, then diff and rollback by name', { timeout: 120000 }, async () => {
-      const r = await sbx(['run', '--name', 't1', '--overlay', '--', 'bash', '-c', 'echo agent > new.txt']);
+    it('run --name t1: the undo layer is in a kept dir, a second run is allowed, --name finds the newest, --run the older', { timeout: 120000 }, async () => {
+      const r = await sbx(['run', '--name', 't1', '--overlay', '--', 'bash', '-c', 'echo first > new.txt']);
       assert.equal(r.code, 0, r.stderr);
       assert.match(r.stderr, /sandbox t1 \(answer from another terminal: sbx approve --name t1 <id>\)/);
-      assert.match(r.stderr, /sbx diff --name t1/);
+      assert.match(r.stderr, /sbx diff --run \S+t1-default-\d{8}T\d{4}Z-[0-9a-f]{4}/);
       assert.ok(existsSync(join(root, 'tmp', `sbx-${UID}`, 't1')), 'a named runtime persists after the run');
+      assert.deepEqual(readdirSync(join(root, 'tmp', `sbx-${UID}`, 't1', 'socks')), [], 'its sockets are cleared');
+      const first = /^kept: (\S+)/m.exec(r.stderr)[1];
 
-      const again = await sbx(['run', '--name', 't1', '--overlay', '--', 'true']);
-      assert.equal(again.code, 1);
-      assert.match(again.stderr, /sandbox t1 has uncommitted changes.*sbx commit --name t1.*sbx rollback --name t1/);
+      // Each run has its own kept dir, so the first run's uncommitted work does not block the next.
+      const again = await sbx(['run', '--name', 't1', '--overlay', '--', 'bash', '-c', 'echo second > other.txt']);
+      assert.equal(again.code, 0, again.stderr);
+      const second = /^kept: (\S+)/m.exec(again.stderr)[1];
+      assert.notEqual(second, first);
 
-      const d = await sbx(['diff', '--name', 't1']);
-      assert.match(d.stdout, /A new\.txt/);
+      assert.match((await sbx(['diff', '--name', 't1'])).stdout, /^A other\.txt$/m, '--name picks the newest run');
+      assert.match((await sbx(['diff', '--run', first, '--agent', 't1'])).stdout, /^A new\.txt$/m, '--run picks one run');
+      assert.match((await sbx(['diff', '--run', first])).stdout, /^A new\.txt$/m, 'the run\'s one overlay names the agent');
       const rb = await sbx(['rollback', '--name', 't1']);
       assert.equal(rb.code, 0, rb.stderr);
-      assert.ok(!existsSync(join(proj, 'new.txt')));
-      assert.equal((await sbx(['run', '--name', 't1', '--overlay', '--', 'true'])).code, 0, 'after rollback the name is free again');
+      assert.ok(!existsSync(join(proj, 'other.txt')));
+      assert.match((await sbx(['diff', '--name', 't1'])).stdout, /^A new\.txt$/m, 'after the newest is rolled back the next newest is found');
     });
 
     it('a second run on a name that is running is refused, naming the sandbox', { timeout: 120000 }, async () => {

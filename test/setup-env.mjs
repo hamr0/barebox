@@ -11,3 +11,12 @@ for (const v of ['NODE_USE_ENV_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
   'FTP_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'ftp_proxy']) {
   delete process.env[v];
 }
+
+// A per-process temp dir (short: socket paths cap at 107 bytes), removed on exit: kept dirs and
+// runtime dirs the tests make through `sbx` and `run()` land here, not in the shared /tmp.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const testTmp = mkdtempSync(join(tmpdir(), 'bt-'));
+process.env.TMPDIR = testTmp;
+process.on('exit', () => { try { rmSync(testTmp, { recursive: true, force: true }); } catch {} });

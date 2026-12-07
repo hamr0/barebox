@@ -44,6 +44,19 @@ describe('config file', () => {
     bad(['a.com'], /key "hosts" must be an object/);
   });
 
+  it('runsDir (M19): an absolute path or a leading ~/ loads; anything else, and a profile carrying it, is an error naming the key', () => {
+    for (const ok of ['/var/lib/barebox/runs', '~/barebox-runs']) {
+      const { XDG_CONFIG_HOME } = xdg(JSON.stringify({ runsDir: ok }));
+      assert.equal(loadConfig({ XDG_CONFIG_HOME }).runsDir, ok);
+    }
+    for (const bad of ['runs', './runs', '~', '~/', '~user/x', '', 7, null, ['/x']]) {
+      const { XDG_CONFIG_HOME } = xdg(JSON.stringify({ runsDir: bad }));
+      assert.throws(() => loadConfig({ XDG_CONFIG_HOME }), /key "runsDir" must be an absolute path, or a path starting with "~\/"/, JSON.stringify(bad));
+    }
+    const { XDG_CONFIG_HOME } = xdg(JSON.stringify({ profiles: { p: { runsDir: '/x' } } }));
+    assert.throws(() => loadConfig({ XDG_CONFIG_HOME }), /profile "p": key "runsDir" is not allowed/);
+  });
+
   it('the path is XDG_CONFIG_HOME, else $HOME/.config', () => {
     assert.equal(configPath({ XDG_CONFIG_HOME: '/x' }), '/x/barebox/config.json');
     assert.equal(configPath({ HOME: '/h' }), '/h/.config/barebox/config.json');

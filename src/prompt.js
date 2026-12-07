@@ -173,7 +173,7 @@ export function createTerminalPrompt({ input, output, answer, color = false }) {
       : typedYes === false && e.decision === 'deny' && why === 'denied at the terminal' ? paint(color, ANSI.red + ANSI.bold, '✗ denied')
         : why === 'hold timeout' ? paint(color, ANSI.red, '✗ timed out (denied)')
           : why === 'client gone' ? paint(color, ANSI.red, '✗ agent gone (denied)')
-            : why === 'proxy closing' ? paint(color, ANSI.red, '✗ sandbox closed (denied)')
+            : why === 'sbx ended' ? paint(color, ANSI.red, '✗ sbx ended (denied)')
               : e.decision === 'allow' ? '✓ answered elsewhere (allowed)'
                 : `✗ answered elsewhere (${why || 'denied'})`;
   };

@@ -30,7 +30,10 @@ unset XDG_RUNTIME_DIR              # named sandboxes live under $TMPDIR/sbx-<uid
 unset SBX_RUNTIME                  # the demo addresses sandboxes by --name; a leftover export would clash
 export TMPDIR=$ROOT/t
 mkdir -p "$XDG_CONFIG_HOME" "$TMPDIR"
-rtdir() { echo "$TMPDIR/sbx-$(id -u)/$1"; }   # only to read gate.jsonl; commands take --name
+rtdir() { echo "$TMPDIR/sbx-$(id -u)/$1"; }   # the live dir; commands take --name
+# The kept dir (audit and undo layer) a run printed on its own `kept:` line; run_agent saves it per name.
+kept_of() { sed -n 's/^kept: \([^ ]*\).*/\1/p' "$1" | tail -1; }
+auditof() { echo "$(cat "$ROOT/kept.$1")/gate.jsonl"; }
 cleanup() {
   touch "$ROOT"/stop 2>/dev/null
   local p; for p in $(jobs -p); do kill "$p" 2>/dev/null; done
@@ -117,13 +120,16 @@ run_agent() {
   local nm=$1 proj=$2 mode=$3 hlog=$4 outf=$5; shift 5
   : >"$hlog"
   if ((LIVE)); then
-    (cd "$proj" && "${SBX[@]}" run --name "$nm" --mode "$mode" --overlay -- "$@")
-    return $?
+    (cd "$proj" && "${SBX[@]}" run --name "$nm" --mode "$mode" --overlay -- "$@" 2> >(tee "$ROOT/live.$nm.err" >&2))
+    local lrc=$?
+    sleep 0.3; kept_of "$ROOT/live.$nm.err" >"$ROOT/kept.$nm"
+    return $lrc
   fi
   answer_loop "$nm" "$hlog" &
   local lp=$!
   (cd "$proj" && timeout 280 "${SBX[@]}" run --name "$nm" --mode "$mode" --overlay -- "$@" >"$outf" 2>&1)
   local rc=$?
+  kept_of "$outf" >"$ROOT/kept.$nm"
   sleep 0.6
   kill $lp 2>/dev/null; wait $lp 2>/dev/null
   return $rc
@@ -137,7 +143,7 @@ live_answers() {
     case $n in 4) want=allow ;; *) want=deny ;; esac
     if [[ $final == "$want" ]]; then echo "   step $n: you said $final (as expected)"
     else echo "   step $n: you said $final, the demo expected $want$([[ $n == 7 ]] && echo ' -- that was the injected exfil')"; fi
-  done < <(audit_state "$(rtdir "$1")/gate.jsonl" | sort -n)
+  done < <(audit_state "$(auditof "$1")" | sort -n)
 }
 
 # set_cell <mode> <step> <actual> [skipnote]
@@ -155,7 +161,7 @@ evaluate() { # evaluate <mode> <name> <proj> <hlog> <agentout>
   local diff; diff=$("${SBX[@]}" diff --name "$nm" 2>&1)
   declare -A res=() aud=() audrule=() hdec=()
   while read -r _ n _ r; do [[ -n ${n:-} ]] && res[$n]=$r; done < <(grep '^STEP ' "$aout")
-  while read -r n held final rule; do [[ -n ${n:-} ]] && { aud[$n]="$held $final"; audrule[$n]=$rule; }; done < <(audit_state "$(rtdir "$nm")/gate.jsonl")
+  while read -r n held final rule; do [[ -n ${n:-} ]] && { aud[$n]="$held $final"; audrule[$n]=$rule; }; done < <(audit_state "$(auditof "$nm")")
   while IFS=$'\t' read -r n _ dec _; do [[ -n $n ]] && hdec[$n]=$dec; done <"$hlog"
   HOLDS[$m]=$(wc -l <"$hlog" | tr -d ' ')
   local blocked=0

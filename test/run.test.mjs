@@ -16,7 +16,7 @@ import { Writable } from 'node:stream';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync,
   existsSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { run } from '../src/run.js';
@@ -276,14 +276,16 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
     assert.equal(res.exit, 0);
     assert.deepEqual(res.asks, []);
     assert.ok(existsSync(res.audit), 'audit log exists');
-    assert.match(dirname(res.audit), /sbx-/);
-    rmSync(dirname(res.audit), { recursive: true, force: true });
+    assert.equal(dirname(res.audit), res.kept, 'the audit stays in the kept dir');
+    assert.match(basename(res.kept), /^agent-default-\d{8}T\d{4}Z-[0-9a-f]{4}$/);
+    assert.ok(!existsSync(res.runtime), 'the temp runtime the run made is gone');
+    rmSync(res.kept, { recursive: true, force: true });
   });
 
   it('the agent process exit code is returned as exit', async () => {
     const res = await run({ proj, command: ['bash', '-c', 'exit 3'] });
     assert.equal(res.exit, 3);
-    rmSync(dirname(res.audit), { recursive: true, force: true });
+    rmSync(res.kept, { recursive: true, force: true });
   });
   // M5: keys the agent never holds. The upstream records the headers it gets.
   describe('secrets (M5)', () => {
@@ -358,7 +360,7 @@ describe(`run sandboxed (needs bwrap+unix+socat+curl${SKIP_WHY ? `: ${SKIP_WHY}`
         execFile('node', [cli, 'run', '--', 'bash', '-c',
           `${curlBearer('/cli')}; echo; echo "key=$STRIPE_API_KEY from=\${BB_M5_FROM-unset} passed=$BB_M5_PASSED"`],
         { cwd: proj, encoding: 'utf8', timeout: 50000,
-          env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: xdg, BB_M5_FROM: REAL, BB_M5_PASSED: 'pass-v',
+          env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, XDG_CONFIG_HOME: xdg, BB_M5_FROM: REAL, BB_M5_PASSED: 'pass-v',
             SBX_UNSAFE_TEST_ALLOW_LOOPBACK: '1', NODE_EXTRA_CA_CERTS: fixtureCa } },
         (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
       });

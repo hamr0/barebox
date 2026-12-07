@@ -10,43 +10,50 @@
 // a flag beats the file, the file beats the default (holdTimeoutSec unset: wait with a terminal, 180 s then deny without). A bad file is a usage-class error (exit 2).
 //
 // With a terminal (stdin and stderr TTYs, no --json) `sbx run` asks each hold in place (prompt.js);
-// `--name <n>` names the sandbox (agent name + runtime dir, runtime.js namedRuntime) and every
-// command takes `--name` instead of SBX_RUNTIME (both together: exit 2).
+// `--name <n>` names the sandbox (agent name + runtime dir, runtime.js namedRuntime) and
+// pending/approve/deny take `--name` instead of SBX_RUNTIME (both together: exit 2).
 //
 // sbx run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...]
 // Runs one sandboxed agent start-to-finish in this process (project = cwd).
-// The runtime is SBX_RUNTIME when set, else a short temp dir (printed to
-// stderr so a second terminal can approve from it). With --json, stdout
+// Two folders per run (M19): the live runtime dir (sockets, asks, answers, held bodies) is
+// SBX_RUNTIME when set, else a short temp dir (printed to stderr so a second terminal can
+// approve from it); it goes when the run ends. The kept dir (`<agent>-<profile>-<run id>` under
+// the config `runsDir`, default `<tmpdir>/barebox-<uid>`) holds the audit and the undo layer, which is
+// opt-in (--overlay; the project is read-only without it). Every ending (the command exits, a limit kills it,
+// SIGINT/SIGHUP/SIGTERM) runs the same end path and prints one end line; a stop exits 128 + the
+// signal (130, 129, 143), a second Ctrl-C skips the 5 s wait. With --json, stdout
 // carries JSON lines only (`{"ev":"ask",...}` per parked ask,
 // `{"ev":"decided","id","decision","reason"}` when each one ends (answered,
 // timed out, or its client went away), then `{"ev":"done","exit":N}`); the
 // agent's own output goes to stderr there so the stream stays parseable. Without --json the same events print as
 // human-readable lines. The process exit code mirrors the agent's (usage
 // errors stay exit 2). SBX_UNSAFE_TEST_ALLOW_LOOPBACK=1 is a TEST-ONLY opt-in
-// (fixtures live on 127.0.0.1); production never sets it.
+// (fixtures live on 127.0.0.1); production never sets it. SBX_UNSAFE_TEST_USERNS_FILE is the same
+// kind of TEST-ONLY opt-in: it points the AppArmor-restriction read (`apparmorRestricted`) at a fixture file.
 //
-// sbx diff [--agent <name>] | commit [--agent <name>] [--skip-conflicts] | rollback [--agent <name>]
-// Reviews the M4 tracing paper of the last overlay run in SBX_RUNTIME:
+// sbx diff --run <kept dir> | --name <n> [--agent <name>] | commit (same, --skip-conflicts) | rollback
+// Reviews the M4 tracing paper of one run's kept dir (`--run`), or the newest of a name (`--name`):
 // `diff` lists added/modified/deleted paths (`A`/`M`/`D`, conflicts flagged),
 // `commit` presses the paper down (refusing on conflicts unless
 // --skip-conflicts), `rollback` throws it away. Exit 1 on refusal or when no
-// overlay exists for the agent (default `agent`); SBX_RUNTIME is required.
+// overlay exists for the agent. SBX_RUNTIME no longer finds a run for these three.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { resolveConfig } from './config.js';
+import os from 'node:os';
+import { loadConfig, resolveConfig } from './config.js';
 import { loadLabels } from './labels.js';
 import { MODES } from './policy.js';
-import { run as sandboxRun } from './run.js';
+import { run as sandboxRun, endText } from './run.js';
 import { hitLine, startLine } from './limits.js';
 import { createTerminalPrompt, paint, ANSI, effectLines, floorTail, keyTail, askUrl } from './prompt.js';
 import { DEFAULT_POLL_MS, writeTmpFile } from './holds.js';
 import { diffOverlay, commitOverlay, rollbackOverlay } from './overlay.js';
-import { assertAgentName, createRuntime, namedRuntime, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
+import { assertAgentName, createRuntime, endRuntime, isInside, keptDir, keptParent, namedRuntime, newestKept, hostNode, runtimePaths, runtimeLive, safe, shellQuote } from './runtime.js';
 
 // Seconds a held request waits when no one is at a terminal and neither --hold nor holdTimeoutSec is set.
 const HOLD_NO_TERMINAL_SEC = 180;
-const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...] | pending|diff|rollback [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | commit [--name <n>] [--skip-conflicts]  (--name replaces SBX_RUNTIME; --agent stays for diff/commit/rollback)';
+const USAGE = 'usage: sbx [--help] | run [--mode ask|auto|trust] [--profile <name>] [--hold <seconds|never>] [--name <n>] [--json] [--overlay] -- <cmd> [...] | pending [--name <n>] | approve <id> [--name <n>] | deny <id> [reason] [--name <n>] | diff|rollback --run <kept dir> | --name <n> | commit --run <kept dir> | --name <n> [--skip-conflicts]  (pending/approve/deny: --name replaces SBX_RUNTIME; diff/commit/rollback find a run by --run <kept dir> or by --name <n> (that name\'s newest run), never by SBX_RUNTIME; --agent stays for them)';
 
 /** Hold ids the CLI accepts: `h<n>` only. Anything else is a usage error, never a path. */
 const HOLD_ID_RE = /^h\d+$/;
@@ -100,18 +107,58 @@ function needRuntime(name, create = false) {
   return runtime;
 }
 /**
+ * The kept dir a review command addresses: `--run <dir>`, or `--name <n>` (that name's newest
+ * run under the `runsDir` parent). Never `SBX_RUNTIME`.
+ *
+ * @param {{ run?: string, name?: string }} v the parsed flags
+ * @returns {string} the kept dir
+ */
+function needKept(v) {
+  if (v.run !== undefined && v.name !== undefined) {
+    err('give --run or --name, not both');
+    process.exit(2);
+  }
+  if (v.run !== undefined) {
+    const dir = path.resolve(v.run);
+    if (!fs.existsSync(dir)) {
+      err(`no run at ${dir}`);
+      process.exit(1);
+    }
+    return dir;
+  }
+  if (v.name === undefined) {
+    err('say which run: --run <kept dir> (the end line of sbx run prints it), or --name <n> for that name\'s newest run (SBX_RUNTIME no longer finds a run)');
+    process.exit(2);
+  }
+  let parent = null;
+  try {
+    assertAgentName(v.name);
+    parent = loadConfig().runsDir ?? null;
+  } catch (e) {
+    err(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+  const dir = newestKept(v.name, parent);
+  if (!dir) {
+    err(`no run of sandbox ${v.name} with an undo layer under ${keptParent(parent)} (start one with 'sbx run --name ${v.name} -- …')`);
+    process.exit(1);
+  }
+  return dir;
+}
+/**
  * @param {string[]} rest argv after the subcommand
  * @param {object} [opts]
  * @param {boolean} [opts.skipConflicts] this command accepts `--skip-conflicts` (commit only)
- * @returns {{ runtime: string, agent: string, skipConflicts: boolean }}
+ * @returns {{ runtime: string, agent: string, skipConflicts: boolean }} `runtime` is the kept dir
  */
 function overlayArgs(rest, { skipConflicts = false } = {}) {
-  /** @type {{ name?: string, agent?: string, 'skip-conflicts'?: boolean }} */
+  /** @type {{ run?: string, name?: string, agent?: string, 'skip-conflicts'?: boolean }} */
   let flagValues;
   try {
     ({ values: flagValues } = parseArgs({
       args: rest,
       options: {
+        run: { type: 'string' },
         name: { type: 'string' },
         agent: { type: 'string' },
         'skip-conflicts': { type: 'boolean' },
@@ -122,8 +169,14 @@ function overlayArgs(rest, { skipConflicts = false } = {}) {
   } catch {
     usage();
   }
-  const runtime = needRuntime(flagValues.name);
-  const agent = flagValues.agent ?? flagValues.name ?? 'agent';
+  const runtime = needKept(flagValues);
+  // The run's one overlay names the agent (a named run's folder is not `agent`).
+  let only;
+  try {
+    const found = fs.readdirSync(path.join(runtime, 'overlay'));
+    if (found.length === 1) only = found[0];
+  } catch {}
+  const agent = flagValues.agent ?? flagValues.name ?? only ?? 'agent';
   const skip = flagValues['skip-conflicts'] ?? false;
   if (skip && !skipConflicts) usage();
   try {
@@ -245,11 +298,22 @@ async function run(args) {
   // No --hold and no holdTimeoutSec: wait for the person at a terminal, else deny after 180 s.
   const hold = cfg.holdTimeoutSec ?? (interactive ? 'never' : HOLD_NO_TERMINAL_SEC);
   const timeoutMs = hold === 'never' ? 'never' : Number(hold) * 1000;
+  // The undo layer is opt-in (`--overlay`); an explicit one on a bubblewrap older than 0.11.0 fails loudly in `run()`.
   const overlay = values.overlay ?? false;
   const name = values.name;
   if (name !== undefined) {
     try { assertAgentName(name); } catch (e) { err(e instanceof Error ? e.message : String(e)); process.exit(2); }
   }
+  /** @type {string} */
+  let kept;
+  try {
+    kept = keptDir({ agent: name ?? 'agent', profile: values.profile ?? 'default', parent: cfg.runsDir ?? null });
+  } catch (e) {
+    err(`run failed: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  // A dir `sbx` makes itself goes when the run ends; `--name` and SBX_RUNTIME keep theirs.
+  const ownsRuntime = name === undefined && !process.env.SBX_RUNTIME;
   const runtime = name !== undefined ? needRuntime(name, true) : (process.env.SBX_RUNTIME || createRuntime());
   const node = hostNode(process.execPath, process.env.HOME || '/root', process.cwd());
   if (node.refused) err(`barebox: not exposing Node at ${node.dir} (${node.refused}); the sandbox uses /usr/bin/node if present`);
@@ -295,14 +359,33 @@ async function run(args) {
   err(`hosts: ${cfg.hosts?.allow?.length ?? 0} allowed, ${cfg.hosts?.deny?.length ?? 0} denied in config; other hosts ${
     mode === 'trust' ? 'pass (trust)' : hostsUnknown === 'ask' ? 'ask on first contact'
       : cfg.hosts?.unknown ? 'are refused' : 'are refused (no terminal)'}`);
-  /** @type {{ exit: number, diff: { path: string }[], hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit } } | null} */
+  /** @type {Awaited<ReturnType<typeof sandboxRun>> | null} */
   let result = null;
+  // Stop requests (M19): Ctrl-C, a closed terminal and `kill` end the run through the same path as
+  // the command's own exit. A second Ctrl-C while it ends skips the wait for the agent.
+  const stop = new AbortController();
+  const hurry = new AbortController();
+  /** @type {Record<string, number>} */
+  const SIGNUM = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
+  const onStop = (/** @type {string} */ sig) => () => {
+    if (!stop.signal.aborted) {
+      err('sbx: stopping the agent (up to 5 s; Ctrl-C again to kill it now)');
+      stop.abort(sig);
+      return;
+    }
+    if (sig === 'SIGINT' && !hurry.signal.aborted) {
+      err('sbx: second Ctrl-C: not waiting for the agent, killing it now');
+      hurry.abort();
+    }
+  };
+  const handlers = Object.keys(SIGNUM).map((sig) => /** @type {const} */ ([sig, onStop(sig)]));
+  for (const [sig, fn] of handlers) process.on(sig, fn);
   try {
     // SBX_OVERLAY_IGNORE extends the M4 ignore list (Q3) as comma names.
     const extraIgnore = (process.env.SBX_OVERLAY_IGNORE ?? '').split(',')
       .map((s) => s.trim()).filter(Boolean);
     result = await sandboxRun({
-      runtime, proj: process.cwd(), command, mode, timeoutMs,
+      runtime, ownsRuntime, kept, signal: stop.signal, hurry: hurry.signal, proj: process.cwd(), command, mode, timeoutMs,
       ...(name !== undefined ? { agent: name } : {}),
       allowLocal: cfg.localLlm, floor: cfg.floor, hosts: { ...cfg.hosts, unknown: hostsUnknown }, labels, secrets: cfg.secrets, env: cfg.env,
       ...(cfg.heldBodyMaxMB ? { heldBodyMaxBytes: cfg.heldBodyMaxMB * 1048576 } : {}),
@@ -324,29 +407,67 @@ async function run(args) {
     });
   } catch (e) {
     prompt?.close();
+    // Nothing started that needs the dirs: a runtime `sbx` made goes, an empty kept dir goes (one with an audit stays).
+    if (ownsRuntime) { try { endRuntime(runtime, true); } catch {} }
+    try { fs.rmdirSync(kept); } catch {}
     err(`run failed: ${named(name, e instanceof Error ? e.message : String(e))}`);
     process.exitCode = 1;
     return;
+  } finally {
+    for (const [sig, fn] of handlers) process.off(sig, fn);
   }
   prompt?.close();
-  if (json) out(JSON.stringify({ ev: 'done', exit: result.exit }));
-  else out(`done exit ${result.exit}`);
-  if (json) out(JSON.stringify({ ev: 'limits', ...result.limits }));
-  else if (result.limits.applied) err(hitLine(result.limits.hit));
+  endLines(result, { json, undo: overlay });
+  // A stop exits 128 + the signal; otherwise the agent's own code.
+  process.exitCode = result.how === 'signal' && result.signal && SIGNUM[result.signal] ? 128 + SIGNUM[result.signal] : result.exit;
+}
+
+/**
+ * Whether the kernel restricts unprivileged user namespaces through AppArmor (Ubuntu 24.04 and later). Read only, to word an error.
+ *
+ * @returns {boolean} true only when the setting reads `1`; a missing file or any error is false
+ */
+function apparmorRestricted() {
+  try {
+    return fs.readFileSync(process.env.SBX_UNSAFE_TEST_USERNS_FILE ?? '/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
+  } catch { return false; }
+}
+
+/**
+ * The end line, in one place: how the run ended, what stays and where, and how to review it.
+ * Printed once, for every way a run ends (the command exits, a limit kills it, a stop request).
+ *
+ * @param {Awaited<ReturnType<typeof sandboxRun>>} result what `run()` returned
+ * @param {{ json: boolean, undo: boolean }} o `json`: event lines on stdout; `undo`: the run had an undo layer
+ * @returns {void}
+ */
+function endLines(result, { json, undo }) {
+  const { exit, how, signal, kept, asksRefused } = result;
+  // The kernel refused to start the box: nothing of the agent ran. Said once, by this function (a stop by signal says only the stop).
+  const boxError = how === 'signal' ? null : result.boxError;
+  const cleared = isInside(os.tmpdir(), kept);
+  const review = `sbx diff --run ${shellQuote(kept)}`;
+  if (json) {
+    out(JSON.stringify({ ev: 'done', exit, how, signal, kept, clearedOnReboot: cleared, asksRefused, changed: result.changed, boxError }));
+    out(JSON.stringify({ ev: 'limits', ...result.limits }));
+  } else {
+    out(`done ${endText(result)}`);
+    if (asksRefused) err(`${asksRefused} waiting ask(s) refused: sbx ended`);
+    if (result.limits.applied) err(hitLine(result.limits.hit));
+  }
+  if (boxError) {
+    err(`sbx: the sandbox could not start: ${boxError}`);
+    if (apparmorRestricted()) err('sbx: Ubuntu\'s AppArmor blocks unprivileged sandboxes here (kernel.apparmor_restrict_unprivileged_userns=1); one-time fix: https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404');
+  }
   const { allowed, refused } = result.hosts;
   if (json) {
     if (allowed.length || refused.length) out(JSON.stringify({ ev: 'hosts', allowed, refused }));
   } else {
     if (allowed.length) out(`hosts allowed this run (add to hosts.allow): ${JSON.stringify(allowed)}`);
     if (refused.length) out(`hosts refused (not in hosts.allow): ${JSON.stringify(refused)}`);
+    err(`kept: ${kept}${cleared ? ' (cleared on reboot)' : ''}`);
+    if (undo && !boxError) err(result.changed ? `undo: changes waiting — review with: ${review}` : 'undo: no changes');
   }
-  if (overlay) {
-    const n = result.diff.length;
-    err(n
-      ? `overlay: ${n} change(s) — review with: ${name !== undefined ? `sbx diff --name ${name}` : `SBX_RUNTIME=${runtime} sbx diff`}`
-      : 'overlay: no changes');
-  }
-  process.exitCode = result.exit;
 }
 
 /** @param {string[]} rest @returns {Promise<void>} */

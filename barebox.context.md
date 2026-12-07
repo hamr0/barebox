@@ -66,7 +66,7 @@ preview, then `Allow? [y/N] (hold h3)`. `y` or `yes` allows; anything else, Ente
 included, denies with `denied at the terminal`. A line typed before a question
 appears answers nothing. `→ sent` prints at once when your answer is written, and the
 outcome is appended on the same line when the proxy decides (`✓ allowed`, `✗ denied`,
-`✗ timed out (denied)`, `✗ agent gone (denied)`, `✗ sandbox closed (denied)`, `✓`/`✗ answered
+`✗ timed out (denied)`, `✗ agent gone (denied)`, `✗ sbx ended (denied)`, `✓`/`✗ answered
 elsewhere`), so a `y` that arrives after the deadline shows `→ sent ✗ timed out (denied)`. Name the sandbox with `sbx run --name docs-bot`: the
 name is the agent name and picks the runtime dir
 (`$XDG_RUNTIME_DIR/barebox/<name>`, else `<tmpdir>/sbx-<uid>/<name>`, kept
@@ -110,14 +110,21 @@ the exit code with the ask and audit trail. Modes: `ask`, `auto` (default),
 `trust`; see "Modes and the gate" below. `run()` takes `heldBodyMaxBytes` to
 change the held-body cap and `allowLocal` (the `localLlm` setting) to let
 exact `host:port` pairs, such as a local model server, past the wall.
+`run()` ends one way however it ends. Pass `signal` (an `AbortSignal`; `abort('SIGTERM')` names the
+signal) to stop it cleanly: every waiting ask is refused as `sbx ended`, the agent's processes get
+SIGTERM, SIGKILL after 5 s (`hurry`, a second `AbortSignal`, skips the wait). The result then has `how`
+(`exit` | `signal` | `limit`), `signal`, `graceMs`, `asksRefused`, `boxError` (bwrap's own `bwrap: ...` error line when bwrap reported that the command never ran, i.e. the kernel or AppArmor refused to start the box, else `null`) and `changed` (whether the undo layer holds anything; the list is `diffOverlay`) and `kept` (the dir with the audit and
+the undo layer: your own `runtime` dir unless you pass `kept`, else a new `<tmpdir>/barebox-<uid>/<agent>-default-<run id>`).
+A `runtime` you pass is emptied of `socks/`, `asks/`, `answers/` and `held/` at the end and kept
+(`ownsRuntime: true` removes it, as for one `run()` made itself).
 
 ```js no-run
 import { run } from "barebox";
-const { exit, asks, audit, diff, runtime, hosts } = await run({
+const { exit, asks, audit, changed, runtime, hosts } = await run({
   proj: "/path/to/project",
   command: ["bash", "-c", "echo hi"],
   mode: "auto",
-  overlay: true,        // writes land on the undo layer; `diff` lists them
+  overlay: true,        // writes land on the undo layer; `changed` says whether it holds anything
   // hosts: { allow: ["registry.npmjs.org"] },  // `hosts` in the result: { allowed, refused }
   onAsk: async (ask) => ({ decision: "deny", reason: "not today" }), // omit for the file checkpoint
 });
@@ -128,7 +135,7 @@ sbx run [--name <n>] [--mode ask|auto|trust] [--profile <name>] [--hold <seconds
 ```
 
 `sbx run` uses the current directory as the project and `--name`'s runtime or
-`SBX_RUNTIME` as the runtime (a short temp dir otherwise, printed on stderr). With a
+`SBX_RUNTIME` as the live runtime dir (a short temp dir otherwise, printed on stderr; it goes when the run ends, and a named or `SBX_RUNTIME` dir keeps its place but is emptied). Each run also has a kept dir, `<agent>-<profile>-<run id>` under `runsDir` (default `<tmpdir>/barebox-<uid>`), holding the audit and the undo layer; the undo layer is opt-in (`--overlay`; bubblewrap older than 0.11.0 fails the run with a message). Ctrl-C, SIGHUP and SIGTERM end the run the same way as the command's own exit: waiting asks are refused as `sbx ended`, the agent gets SIGTERM, SIGKILL after 5 s (`sbx` says it is stopping and that a second Ctrl-C does not wait), the live dir goes and one end line prints (`done exit N` or `done stopped by SIGINT (agent exit N)`, then `kept: <dir>` and, with `--overlay`, `undo: changes waiting — review with: sbx diff --run <dir>` or `undo: no changes`); `sbx` exits 128 + the signal (130, 129, 143), else the agent's code. With a
 terminal it asks each held request in place (see above); without one, or with `--json`, it
 prints an `ask` line when a request parks. Either way a `decided` line follows when it ends,
 then `done`; with `--json` stdout carries only JSON lines and nothing is ever prompted.
@@ -137,7 +144,7 @@ Its exit code mirrors the agent's.
 `sbx run` reads one optional config file,
 `${XDG_CONFIG_HOME:-$HOME/.config}/barebox/config.json`, with keys `mode`,
 `holdTimeoutSec` (positive integer or `"never"`; unset: `"never"` with a terminal, 180 without; overridden per run by `--hold`), `heldBodyMaxMB`
-(positive integer) and `localLlm` (array of `"host:port"`). A flag beats the file, the file beats the default; an
+(positive integer), `runsDir` (absolute path or `~/...`, top level only: where kept dirs go) and `localLlm` (array of `"host:port"`). A flag beats the file, the file beats the default; an
 unknown key, bad value or bad JSON exits 2 naming the file and key. The file
 is hidden inside the sandbox wherever it resolves. The library does not read it.
 `hosts` (`{ allow?: string[], deny?: string[], unknown?: "ask"|"deny" }`; entries are a lower-case host or `*.domain`) decides which hosts the agent may reach: a `deny` host is refused in every mode before any DNS lookup, an `allow` host never gets the first-contact question, and any other host asks once on first contact in `ask` and `auto` (allow for this run, or deny; `trust` lets it through). `unknown: "deny"` refuses such hosts at once, which `sbx run` does by default with no terminal. Model endpoints, secret hosts and `localLlm` hosts never ask. In the library, `run({ hosts })` takes the same shape and its result carries `hosts: { allowed, refused }`; `createProxy({ hosts })` also takes `unknown: "allow"`, its default. `sbx run` prints a `hosts:` summary line at the start, and at the end the hosts you allowed as a line to paste into `hosts.allow`. Two more keys, `labels` and `tenants`, are described under "Labels and model endpoints". `floor` (`{ pay?: string[], send?: string[] }`) lists your own payment and send domains: an entry is a host, `*.domain` (subdomains only) or `"METHOD host/path"`; any write to a listed host, or the one listed endpoint, asks in every mode, `trust` included, and the question shows the recipient, amount and currency fields found in the body (labelled by path), or says why none was read. Each of the three lists in the effect holds at most 6 fields, and 6 means "more than 5": a list of more than 5 is shown as "more than 5 fields", none listed. Endpoint entries match the request path case-insensitively, with `%XX` of unreserved characters decoded and `;params` dropped; `sbx pending` shows the floor entry and the effect lines. There are no built-in entries; an absent `floor` lists nothing. Two more, `env` and `secrets`, are described under "Keys the agent never holds". `profiles` (`{ "<name>": { mode?, hosts?, secrets? } }`, names as for `--name`) lets `sbx run --profile <name>` lay one set over the top level for that run: its `mode`, `hosts.allow`, `hosts.unknown` and whole `secrets` map replace the top level's, `hosts.deny` is the union (a profile can add a deny, never remove one), and `--mode` beats both; `floor` and every other key stay top-level. A bad profile stops every `sbx run`; an unknown `--profile` exits 2 and lists the defined ones. `sbx run` prints `profile <name> (mode <mode>)` before the `hosts:` line, and its ask lines carry the profile (` profile=<name>`, a `profile` field with `--json`). The library does not read profiles. `limits` (`{ memoryMB?, swapMB?, programs? }`, top level only; refused inside a profile) sizes each sandbox in a systemd user scope: memory defaults to `min(4096, half the host's RAM)` MB, swap to 2048 MB and processes to 2000; `memoryMB` and `programs` are positive integers, `swapMB` is a whole number where `0` means no swap; `memoryMB` is at most the host's RAM, `swapMB` at most 1048576 and `programs` at most 4194304 (a larger value is refused with a plain message). Where the host has no systemd user session the run goes ahead unlimited and `sbx run` prints `limits: off (<reason>)` at the start; otherwise it prints `limits: memory N MB + M MB swap, P processes` at the start and `limits: none hit` or `limit hit: memory (killed), processes (N refused)` at the end (`--json`: `limits` events). The library takes the same shape as `run({ limits })`, where `null` runs unlimited.
@@ -265,11 +272,14 @@ hands the real value to the agent.
 
 ## The audit file
 
-`<runtime>/gate.jsonl` (`runtimePaths(runtime).audit`; `run()` returns it as
-`audit`) is the only log, one JSON object per line, all in bareguard's shape.
-It is never rotated. `sbx run` without `SBX_RUNTIME` or `--name` gets a fresh runtime, so a
-fresh log, each run; with a reused `SBX_RUNTIME` or `--name` (its runtime dir is kept) the file keeps growing: delete
-it between runs (no proxy running) to start a new one.
+`gate.jsonl` in the run's kept dir (`runtimePaths(kept).audit`; `run()` returns it as
+`audit` and the dir as `kept`) is the only log, one JSON object per line, all in bareguard's shape.
+It is never rotated. Every `sbx run` gets a fresh kept dir, so a fresh log each run. `run()` without
+`kept` uses your own `runtime` dir when you pass one (the log grows across runs: delete it between
+runs, no proxy running), else a new `<tmpdir>/barebox-<uid>/<agent>-default-<run id>`.
+- Start and end: one `annotate` line `verdict:"start"` (`meta.kept`, `mode`, `undo`) and one
+  `verdict:"end"` per run (`meta.kept`, `how`: `exit` | `signal` | `limit`, `exit`, `signal`,
+  `limit`, `graceMs`, `asksRefused`). Asks refused at a stop are `decide` lines, `deny`, reason `sbx ended`.
 - Decisions: bareguard's gate lines carry the action (`method`, `url`, `tool`,
   `agent`, `rid`) and an `aid`.
 - Response status: a `phase:"record"` line with the same `aid` and
@@ -351,16 +361,16 @@ only the built-in model endpoints. `loadLabels` is exported from `barebox`:
 ## Undo layer
 
 `overlay: true` (`sbx run --overlay`) mounts a per-run upper over the
-project: the agent sees the real files, every write lands on the upper.
-Review and press it down from the same runtime:
+project: the agent sees the real files, every write lands on the upper, in the run's kept dir.
+The end line prints the exact review command. Review and press it down from the kept dir:
 
 ```bash
-npx sbx diff --name docs-bot                       # A/M/D, conflicts flagged
-npx sbx commit --name docs-bot [--skip-conflicts]  # refuses on conflicts by default
-npx sbx rollback --name docs-bot                   # throw the paper away
+npx sbx diff --run <kept dir>                       # A/M/D, conflicts flagged
+npx sbx commit --run <kept dir> [--skip-conflicts]  # refuses on conflicts by default
+npx sbx rollback --run <kept dir>                   # throw the paper away
 ```
 
-(Without `--name`: `SBX_RUNTIME=/tmp/sbx npx sbx diff [--agent <name>]`, same for the others.)
+`--name docs-bot` instead of `--run` picks that name's newest run under `runsDir`. These three never read `SBX_RUNTIME`.
 
 A path the project changed after the run started is a conflict: commit
 refuses all of it unless `--skip-conflicts`. `node_modules` is invisible to
@@ -368,7 +378,7 @@ the layer (extend with `SBX_OVERLAY_IGNORE=a,b`). Commit strips setuid/setgid
 and does not keep mtimes; a killed commit leaves a `.sbx-commit-*` folder in
 the project that blocks the next diff/commit/run until you remove it. The
 library equivalents are `diffOverlay`, `commitOverlay` and `rollbackOverlay`.
-The overlay needs bubblewrap >= 0.11.0 for `--overlay` / `sbx diff|commit|rollback` (Ubuntu 24.04 ships 0.9.0: build from source or use a newer distro); plain runs work with older bwrap.
+The undo layer needs bubblewrap >= 0.11.0 for `--overlay` / `sbx diff|commit|rollback` (Ubuntu 24.04 ships 0.9.0: build from source or use a newer distro); plain runs work with older bwrap.
 
 ## Gotchas
 
@@ -381,7 +391,7 @@ The overlay needs bubblewrap >= 0.11.0 for `--overlay` / `sbx diff|commit|rollba
   verification. Only `ca.pem` enters the sandbox, never the key.
 - Certificates live in `<runtime>/certs` (`runtime` is required). There is no `certDir` option and no control socket: decisions flow through `<runtime>/asks` + `<runtime>/answers` or `hold.onAsk`. Each minted certificate gets a random 128-bit serial (no shared `ca.srl`), and at most 4 mints run at once. Keys and certs (the CA too) are written to temp names and renamed, key first and cert last, so a final name exists only as a complete pair and a crash mid-write leaves no broken CA.
 - Memory and limits: one proxy serves at most 40 agents, enforced. `addAgent` throws `createProxy: agent limit reached (40 agents per proxy); run another proxy for more`; the TCP door's `tcp` agent does not count, and `removeAgent` frees a place. For more than 40 agents run more proxies. Measured worst case (every agent with 1 parked + 16 waiting + a filled 64 KB body slot): proxy about 117 / 133-151 / 177-207 / 207-241 MB at 10 / 20 / 30 / 40 agents with every request in its own HTTPS tunnel, quiet to busy machine (the budget at 40 agents is the range 205-245 MB; needs bareguard 0.30.0 or later, re-measured on the pinned 0.34.0 at 206 MB), plus about 8 MB per sandbox (limit 10). Normal use is about 95-160 MB over HTTPS with keep-alive tunnels open (about 85-120 MB for plain HTTP). Audit file size does not move these numbers. barebox is for small teams: free, local and lightweight, built to assist and to connect to many tools, not to run swarms or thousands of agents.
-- The TCP door is one agent: every connection through `createProxy`'s TCP `port` counts as the agent `tcp` and shares one hold line. Use `addAgent` sockets (`sbx run` does) for separate lines per agent. `removeAgent(name)` ends that agent's open connections; its held requests end as deny / client gone. `run()` calls it when the sandbox exits, so a request still held then ends as client gone, not `proxy closing`.
+- The TCP door is one agent: every connection through `createProxy`'s TCP `port` counts as the agent `tcp` and shares one hold line. Use `addAgent` sockets (`sbx run` does) for separate lines per agent. `removeAgent(name)` ends that agent's open connections; its held requests end as deny / client gone. `run()` calls it when the sandbox exits, so a request still held then ends as client gone, not `sbx ended`.
 - The upstream wall answers `403` for loopback, link-local (incl. `169.254.169.254`), the host's own addresses, private LAN ranges and unresolvable names. An IPv4 embedded in IPv6 is checked in every spelling: mapped, compat, uncompressed, NAT64 `64:ff9b::/96` (local-use `/48` denied outright) and 6to4 `2002::/16`; NAT64 and 6to4 of public sites stay reachable. Every DNS answer is checked and the dial is pinned to the checked IP; test-only options live under `unsafeTestOnly` (`allowLoopback`, `resolveUpstream`) and production never sets them.
 - `createProxy` throws synchronously on an unopenable `logFile` (a directory, a missing parent, no permission) and releases the runtime. The runtime root, `asks/`, `answers/`, `held/` and `socks/` are owner-only (`0700`) whatever the umask. An existing runtime dir you own is tightened to `0700`; one you don't own (such as `/tmp`) is refused with an error naming the dir and its owner and suggesting a subdir like `/tmp/sbx`. The audit file (`logFile`, `gate.jsonl`) is set to `0600` every time a proxy starts. No request header and no body content is written to it: a body is logged as its length and SHA-256 only. The ask payload's `bodyPreview` (the first 4 KB, card numbers masked except the last 4) lives in the ask file only; other secrets inside a body still show there until bareguard redaction lands. Your `redact` hook shapes the `meta` of barebox's own annotate lines.
 - One proxy per runtime: `createProxy` throws "in use by pid N" (`run()` rejects, `sbx run` exits 1) while a live proxy owns the runtime. The claim is held by the proxy process and the kernel frees it when the process dies, so a crashed proxy never blocks the runtime. Use another `SBX_RUNTIME`, or leave it unset for a fresh one.

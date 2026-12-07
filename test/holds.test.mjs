@@ -496,9 +496,9 @@ describe('one held request per agent', () => {
     try {
       q.reserve('a', { onReady: noop, onExpire: (reason) => expired.push(reason) });
       q.close();
-      assert.deepEqual(expired, ['proxy closing']);
+      assert.deepEqual(expired, ['sbx ended']);
       await new Promise((r) => setTimeout(r, 100));
-      assert.deepEqual(expired, ['proxy closing'], 'once, nothing afterwards');
+      assert.deepEqual(expired, ['sbx ended'], 'once, nothing afterwards');
     } finally {
       q.close();
     }
@@ -651,7 +651,7 @@ describe('one held request per agent', () => {
         q.reserve('a', { onReady: noop, onExpire: (reason) => expired.push(['a', reason]) });
         q.reserve('b', { onReady: noop, onExpire: (reason) => expired.push(['b', reason]) });
         q.close();
-        assert.deepEqual(expired.sort(), [['a', 'proxy closing'], ['b', 'proxy closing']]);
+        assert.deepEqual(expired.sort(), [['a', 'sbx ended'], ['b', 'sbx ended']]);
       } finally {
         q.close();
       }

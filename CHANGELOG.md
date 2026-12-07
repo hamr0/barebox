@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.18.0] - 2026-12-07
+
+### Added
+
+- Every run ends the same clean way: the command exits, a limit kills it, you press Ctrl-C, the terminal closes or someone sends `kill`. Every ask still waiting is refused as `sbx ended` (the agent sees the refusal), the agent gets SIGTERM and then SIGKILL after 5 s, the live runtime folder is removed, and one end line prints: `done exit N` (or `done stopped by SIGINT (agent exit N)`), then `kept: <folder>` and, with `--overlay`, `undo: changes waiting — review with: sbx diff --run <folder>` or `undo: no changes`. `sbx` exits 128 plus the signal (130 for Ctrl-C, 129 for a closed terminal, 143 for `kill`), otherwise the agent's own exit code. `run({ signal })` aborts a run the same way, and the result carries `how` (`exit`, `signal` or `limit`), `signal`, `graceMs`, `asksRefused` and `kept`.
+- A kept folder per run, `<agent>-<profile>-<run id>` (for example `agent-default-20261206T0904Z-3f2a`), holds the run's audit and its undo layer and stays after the run. By default it sits in `/tmp/barebox-<uid>/`, which a reboot clears (the end line says `(cleared on reboot)`); the new config key `runsDir` (an absolute path or `~/...`, top level only) keeps them elsewhere. The folder is owner-only and masked inside the sandbox. The audit gets a start line and an end line per run, both naming the kept folder.
+- A terminal Ctrl-C runs that stop sequence. The first prints `sbx: stopping the agent (up to 5 s; Ctrl-C again to kill it now)`; a second prints `sbx: second Ctrl-C: not waiting for the agent, killing it now` and kills at once.
+- Ubuntu 24.04 fails loud. When bubblewrap cannot start the sandbox, `sbx` prints `sbx: the sandbox could not start: <bwrap's own line>` and, when AppArmor restricts unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns` is 1), a line pointing to the new "Ubuntu 24.04" section of the guide, which has a one-time AppArmor profile fix. barebox never changes AppArmor or sysctls itself. The run result gains `boxError` (the bwrap line, set only when bubblewrap reports the command never ran, else `null`), and the `--json` `done` event always carries `boxError`.
+
+### Changed
+
+- **Breaking:** `sbx diff`, `sbx commit` and `sbx rollback` find a run by `--run <kept folder>` (the end line of `sbx run` prints it) or by `--name <n>` (that name's newest run). They no longer find a run through `SBX_RUNTIME`, and with neither flag they say which run to name.
+- **Breaking:** the `run()` result's `diff` (a list of changes) is now `changed` (a boolean: whether the undo layer holds anything). The list is `diffOverlay`.
+- The undo layer stays opt-in with `--overlay`; without it the project is read-only to the agent. The live runtime folder is removed when the run ends (a folder you named with `--name` or `SBX_RUNTIME` stays, emptied).
+
 ## [0.17.0] - 2026-12-02
 
 ### Added
