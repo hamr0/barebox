@@ -59,7 +59,7 @@ A send to a listed endpoint says `Why:  a send to an endpoint you listed (POST s
 - **When the body can't be read** (over 64 KB, multipart, an encoding barebox doesn't decode, bad JSON), the question says `Effect: not read (...)` and still asks.
 - **Data** is a masked preview of the body, at most 4 KB. It lives only in the ask, never in the audit file.
 - **When the body was read but no field was recognised**, the question says `Effect: body read, no recipient, amount or currency field recognised`.
-- **A model call with a key that is not this run's** asks once per key: parallel calls with one new key share one question, and past 16 waiting, more get 429. Only your answer (or the hold timeout) denies them all; if the first call's client goes away, the next one asks. With no key, or a key too short to show its last 4, the question says `a model call with no key` or `a model call with a key that is not this run's`.
+- **A model call with a key that is not this run's** asks once per key, so a new key asks again (a sign-in token that refreshes mid-run is a new key): parallel calls with one new key share one question, and past 16 waiting, more get 429. Only your answer (or the hold timeout) denies them all; if the first call's client goes away, the next one asks. With no key, or a key too short to show its last 4, the question says `a model call with no key` or `a model call with a key that is not this run's`.
 
 **From a second terminal:** name the sandbox with `--name docs-bot`, then use `sbx pending --name docs-bot`, `sbx approve h1 --name docs-bot` or `sbx deny h1 --name docs-bot`.
 
@@ -102,7 +102,7 @@ A run lasts as long as the command you gave `sbx run`. It ends one way, whatever
 1. Every ask still waiting is refused at once, as `sbx ended` (not as your "no"); the agent sees the refusal.
 2. A stop sends SIGTERM to everything inside, waits 5 seconds, then SIGKILL. `sbx` says it is stopping and that a second Ctrl-C does not wait.
 3. The proxy closes and the live folder goes.
-4. `sbx` prints one end line and exits with the agent's code, or 130 (Ctrl-C), 129 (terminal closed) or 143 (`kill`) after a stop.
+4. `sbx` prints one end line and exits with the agent's code, or 130 (Ctrl-C), 129 (terminal closed) or 143 (`kill`) after a stop. With `--json` the `done` event's `exit` is always the agent's own code (so it can differ from `sbx`'s exit code after a stop), and `how` and `signal` say why the run ended.
 
 The sandbox runs in its own process group, so the terminal's Ctrl-C and hang-up reach only `sbx`, which then runs the steps above. A wrapper that signals `sbx`'s process group (`kill -- -<pgid>`) also reaches only `sbx`; the result is the same stop.
 
@@ -288,6 +288,7 @@ Give each agent its own hosts and keys without a second config file. A profile i
 - Each sandbox runs in a systemd user scope, so the agent and all its children share one memory and process budget; the proxy stays outside it. One key, top level only (a profile that sets it is refused): `"limits": { "memoryMB": 4096, "swapMB": 2048, "programs": 2000 }`. Every field is optional.
 - Defaults: memory `min(4096, half the host's RAM)` MB, swap 2048 MB, 2000 processes. They sit well above what real work used in testing (the barebox suite peaked at 740 MB and 189 processes).
 - `memoryMB` and `programs` are positive whole numbers. `swapMB` is a whole number, and `0` means no swap: the box is killed as soon as it passes `memoryMB`. Bounds: `memoryMB` at most the host's RAM, `swapMB` at most 1048576, `programs` at most 4194304; a larger value stops the run with a plain message.
+- The config file cannot turn limits off (`null`, `false` or `"off"` is refused); raise them instead. Only the library runs unlimited, with `run({ limits: null })`.
 - Where the host has no systemd user session (some WSL2 setups, containers), the run goes ahead with no limits and says so on its start line, `limits: off (<reason>)`. With `--json` the start and end are `limits` events.
 - Start line: `limits: memory 4096 MB + 2048 MB swap, 2000 processes` (`no swap,` when `swapMB` is 0). End line: `limits: none hit`, or `limit hit: memory (killed), processes (N refused)` with only the parts that were hit.
 - Limits are per sandbox: many busy sandboxes can still add up past the host's RAM.

@@ -65,7 +65,7 @@ Expected: four lines, each a reply within milliseconds:
 ## Then check the audit
 
 ```sh
-A=/run/user/$UID/barebox/m12walk/gate.jsonl
+A=$(ls -dt /tmp/barebox-$UID/m12walk-* | head -1)/gate.jsonl   # newest m12walk kept folder (since 0.18.0; set runsDir moves it)
 jq -r 'select(.phase=="gate") | "\(.action.tool) \(.action.modelKey // "-") \(.decision)"' $A | sort | uniq -c
 grep -c -E 'sk-ant-attacker|walk-dummy|sk-ant-o' $A
 ```
