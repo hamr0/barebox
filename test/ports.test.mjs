@@ -78,6 +78,20 @@ const pgrep = (re) => new Promise((resolve) => { execFile('pgrep', ['-f', re], (
 // An HTTP server for the box: prints the marker, whatever the path; the `up` line says it listens.
 const serverCode = (port, mark) => `require("http").createServer((q,r)=>r.end(${JSON.stringify(mark)})).listen(${port},"127.0.0.1",()=>console.log("UP"))`;
 
+/** A server that tolerates a half-close and replies `bytes` x's `delayMs` after the first data, then ends. As source for `node -e`. */
+const slowServerCode = (listen, delayMs, bytes) => `require("net").createServer({allowHalfOpen:true},(c)=>{c.on("error",()=>{});c.once("data",()=>setTimeout(()=>c.end("x".repeat(${bytes})),${delayMs}))}).listen(${listen},()=>console.log("UP"))`;
+/** Connect to a 127.0.0.1 port, send a request, and (when `half`) half-close at once; read until the server ends. Own timeout. @returns {Promise<number>} bytes received */
+const request = (port, half, timeoutMs) => new Promise((resolve, reject) => {
+  const c = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  let n = 0;
+  const t = setTimeout(() => { c.destroy(); reject(new Error(`no end after ${timeoutMs} ms (got ${n} bytes)`)); }, timeoutMs);
+  c.on('data', (d) => { n += d.length; });
+  c.on('end', () => { clearTimeout(t); c.end(); resolve(n); });
+  c.on('close', () => { clearTimeout(t); resolve(n); });
+  c.on('error', (e) => { clearTimeout(t); reject(e); });
+  if (half) c.end('GET'); else c.write('GET');
+});
+
 describe('portSupportError (the socat version rule)', () => {
   for (const [out, ok] of [['socat version 1.7.4.1 on Mar 1 2026', false], ['socat version 1.7.99.0', false], ['socat version 1.8.0.0 on x', true],
     ['socat version 1.8.1.3 on x', true], ['socat version 2.0.0.0', true], ['socat version 1.8.0', true], ['nonsense', false], ['', false]]) {
@@ -106,7 +120,7 @@ describe('openPorts (no sandbox)', () => {
       assert.equal(p.list[0].url, `http://127.0.0.1:${base}`);
       assert.equal(p.fds.length, 2);
       assert.ok(p.fds.every((f) => Number.isInteger(f) && f > 3));
-      assert.match(p.inner, new RegExp(`ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base} & socat -lf /dev/null ACCEPT-FD:5,fork,shut-down TCP:127.0.0.1:${base + 1} & $`));
+      assert.match(p.inner, new RegExp(`-t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base} & socat -lf /dev/null -t 60 ACCEPT-FD:5,fork,shut-down TCP:127.0.0.1:${base + 1} & $`));
     } finally { p.close(); }
   });
 
@@ -223,6 +237,23 @@ describe('openPorts (no sandbox)', () => {
       await reopens(dir, base);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  // A client that sends its request and half-closes (curl, nc -N, many CLIs) still gets the reply.
+  it('a client that half-closes still gets the whole late reply', { timeout: 60000 }, async () => {
+    const dir = mkdtempSync('/tmp/bb-p-');
+    try {
+      const base = await freeRun(1);
+      const p = await openPorts({ runtime: dir, ports: [base] });
+      const child = spawn(process.execPath, ['-e', slowServerCode('{fd:3}', 500, 200000)], { stdio: ['ignore', 'pipe', 'pipe', p.fds[0]] });
+      let out = '';
+      child.stdout.on('data', (c) => { out += c; });
+      try {
+        p.handOver();
+        await waitFor(() => out.includes('UP'), 'the child to listen');
+        assert.equal(await request(p.list[0].host, true, 20000), 200000);
+      } finally { child.kill('SIGKILL'); p.close(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });
 
 const CAN_RUN = bwrapUsable() && hasBin('socat') && hasBin('curl');
@@ -275,6 +306,16 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
       assert.match(ss, new RegExp(`^LISTEN\\s+\\d+\\s+\\d+\\s+127\\.0\\.0\\.1:${base}\\s`), `bound to 127.0.0.1 only: ${ss}`);
       assert.equal(ss.split('\n').length, 1);
       assert.match(r.err(), new RegExp(`^port ${base}: http://127\\.0\\.0\\.1:${base} \\(the page runs in your browser, outside the box\\)$`, 'm'));
+    } finally { await stop(r); }
+  });
+
+  it('a client that half-closes gets a 2 s late reply through the box, and the port keeps working', { timeout: 120000 }, async () => {
+    const base = await freeRun(1);
+    const r = sbx(['run', '--port', String(base), '--', 'node', '-e', slowServerCode(`${base},"127.0.0.1"`, 2000, 200000)]);
+    try {
+      await waitFor(() => r.out().includes('UP'), 'the server to start');
+      assert.equal(await request(base, true, 60000), 200000, 'half-closing client');
+      assert.equal(await request(base, false, 60000), 200000, 'full-duplex client after it');
     } finally { await stop(r); }
   });
 
@@ -415,7 +456,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
     /** After a run ended: the host port refuses, no ACCEPT-FD socat for that box port is left, the runtime dir state is as named. */
     async function assertGone(base, box = base) {
       assert.equal(await probe(base), 'ECONNREFUSED', 'the host port is closed');
-      assert.equal(await pgrep(`^socat -lf /dev/null ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${box}$`), false, 'no forwarding socat is left');
+      assert.equal(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${box}$`), false, 'no forwarding socat is left');
     }
 
     it('after a normal end: no host port, no socat, the runtime dir gone', { timeout: 60000 }, async () => {
@@ -430,7 +471,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
       const base = await freeRun(1);
       const r = sbx(['run', '--port', String(base), '--', 'node', '-e', serverCode(base, 'M')]);
       await waitFor(() => r.out().includes('UP'), 'the server to start');
-      assert.equal(await pgrep(`^socat -lf /dev/null ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`), true, 'the forwarding socat runs before the stop');
+      assert.equal(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`), true, 'the forwarding socat runs before the stop');
       assert.equal((await stop(r)).code, 143, r.err());
       await assertGone(base);
       assert.equal(existsSync(runtimeOf(r)), false);
@@ -444,7 +485,7 @@ describe('a dev server opened from the host (needs bwrap, socat, curl)', { skip:
       r.child.kill('SIGKILL');
       await r.closed;
       try {
-        await waitFor(async () => !(await pgrep(`^socat -lf /dev/null ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`)), 'the box to die with sbx');
+        await waitFor(async () => !(await pgrep(`^socat -lf /dev/null -t 60 ACCEPT-FD:4,fork,shut-down TCP:127.0.0.1:${base}$`)), 'the box to die with sbx');
         await assertGone(base);
         // The known SIGKILL leftover: the files (as agent.sock is), swept with the runtime dir; no process listens on them.
         const left = readdirSync(rt).filter((f) => f.startsWith(`p${base}.`)).sort();

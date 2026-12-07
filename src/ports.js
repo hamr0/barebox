@@ -103,7 +103,7 @@ export async function openPorts({ runtime, ports }) {
       // that does (test/ports.test.mjs pins it). The box number follows the stdio order in `launch`: fd 4 is the first.
       fds.push(/** @type {any} */ (u)._handle.fd);
       links.push({ box, link });
-      inner += `socat -lf /dev/null ACCEPT-FD:${3 + fds.length},fork,shut-down TCP:127.0.0.1:${box} & `;
+      inner += `socat -lf /dev/null -t 60 ACCEPT-FD:${3 + fds.length},fork,shut-down TCP:127.0.0.1:${box} & `;
       const host = await listenHost(box, hostServers, (c) => pipeTo(c, link, conns));
       list.push({ box, host, url: `http://127.0.0.1:${host}` });
     }
@@ -133,7 +133,7 @@ export async function openPorts({ runtime, ports }) {
 async function listenHost(box, servers, onConn) {
   const tried = [];
   for (let p = box; p < box + TRIES && p <= 65535; p++) {
-    const srv = net.createServer(onConn);
+    const srv = net.createServer({ allowHalfOpen: true }, onConn);
     try {
       await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(p, '127.0.0.1', () => resolve(undefined)); });
     } catch (e) {
@@ -150,7 +150,7 @@ async function listenHost(box, servers, onConn) {
 
 /** One browser connection piped to the box's socket; both ends go on any error or close. */
 function pipeTo(/** @type {net.Socket} */ c, /** @type {string} */ link, /** @type {Set<net.Socket>} */ conns) {
-  const u = net.connect(link);
+  const u = net.connect({ path: link, allowHalfOpen: true });
   conns.add(c); conns.add(u);
   c.pipe(u); u.pipe(c);
   const kill = () => { c.destroy(); u.destroy(); conns.delete(c); conns.delete(u); };
