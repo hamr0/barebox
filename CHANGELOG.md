@@ -4,11 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.19.0] - 2026-12-07
 
 ### Added
 
-- `sbx run --port <n>` (repeatable) opens a dev server running inside the sandbox on your machine's `127.0.0.1`: the same port number, or the next free one (up to ten tries). Each port prints `port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)` once it is open (with `--json`, a `{"ev":"port","box","host","url"}` event), and the audit gets one `port` note per port. Only your machine connects, the agent gets no new way out, and nothing stays open after the run ends. It needs socat 1.8.0 or newer; an older socat, or ten busy ports in a row, exits 2 before the box starts.
+- `sbx run --port <n>` (repeatable) opens a dev server running inside the sandbox on your machine's `127.0.0.1`: the same port number, or the next free one (up to ten tries). Each port prints `port 3000: http://127.0.0.1:3001 (3000 was busy; the page runs in your browser, outside the box)` once it is open (with `--json`, a `{"ev":"port","box","host","url"}` event), and the audit gets one `port` note per port. Only your machine connects, the agent gets no new way out, and nothing stays open after the run ends. A client that half-closes (sends its request, then its end) still gets the whole reply, for up to 60 s, and a socket file left by an earlier killed run no longer breaks `--port`. It needs socat 1.8.0 or newer, for `--port` only; an older socat, or ten busy ports in a row, exits 2 before the box starts.
 
 ### Changed
 
@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Node programs inside the box no longer print the `UNDICI-EHPA` "EnvHttpProxyAgent is experimental" warning on every start. Only that one warning is silenced (through `NODE_OPTIONS`); your own `NODE_OPTIONS` from `env.set` or `env.pass` still applies.
+- Node programs inside the box no longer print the `UNDICI-EHPA` "EnvHttpProxyAgent is experimental" warning on every start. Only that one warning is silenced (through `NODE_OPTIONS`); your own `NODE_OPTIONS` from `env.set` or `env.pass` still applies, with the flag added after it. A Node older than 20.11 that an agent switches to inside the box refuses to start (`node: --disable-warning= is not allowed in NODE_OPTIONS`); the guide's env section has the fix.
 - A kept folder from `sbx run --overlay` can be removed with `rm -rf`: the kernel's mode-000 `work/work` scratch folder is emptied when the run ends. The undo layer is untouched (`sbx diff`, `commit` and `rollback` work as before).
 - A refused `sbx run` (for example `--name` with `SBX_RUNTIME` set, exit 2) no longer leaves an empty kept folder behind.
 - A card number used as a field name in a body no longer shows unmasked in an ask's effect lines.
