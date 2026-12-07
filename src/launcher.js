@@ -335,7 +335,7 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   // that one code. One place decides NODE_OPTIONS: the last value set above (the user's) plus ours.
   const userNodeOptions = args.findLastIndex((x, i) => x === 'NODE_OPTIONS' && args[i - 1] === '--setenv');
   args.push('--setenv', 'NODE_OPTIONS',
-    `${userNodeOptions < 0 ? '' : `${args[userNodeOptions + 1]} `}--disable-warning=UNDICI-EHPA`);
+    [userNodeOptions < 0 ? '' : args[userNodeOptions + 1], '--disable-warning=UNDICI-EHPA'].filter((x) => x !== '').join(' '));
   const door = String(proxyPort);
   // `-lf /dev/null` drops socat's own log: an early-closed connection prints harmless `E` lines.
   // Safe because a bridge that failed to start is still caught below by the door probe (exit 99).
