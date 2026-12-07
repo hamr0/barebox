@@ -31,7 +31,12 @@
 // `allow` GETs go through the proxy over one keep-alive tunnel per (agent, host),
 // so gate, matcher, secret swap, `record` and `annotate` have all run.
 //
-// Readings per count: idle (agents joined), after 3600 allows, worst case
+// Each count runs 3 times, every run a fresh child. A run's number is its highest
+// reading; the gate is the MEDIAN of the 3 (one reading sits inside the bench's own
+// noise, 199-247 MB on every version). All 3 and the median are printed, and the
+// peak heap (heapUsed after the same forced GC) beside RSS; the gate stays on RSS.
+//
+// Readings per run: idle (agents joined), after 3600 allows, worst case
 // held. At 20 agents also a drift check: 7200 more allows, VmRSS again.
 // Growth over 1 MB is printed as a FINDING (it does not change the exit code).
 // The worst-case reading at 20 therefore comes after 10800 allows (conservative).
@@ -40,7 +45,7 @@
 // (enforced by addAgent); above that, run more proxies. The proxy budget is a
 // range, about 205-245 MB in the full HTTPS worst case at 40 agents (PRD M6),
 // quiet to busy machine. Exit 1 when any proxy reading at any count (up to 40)
-// exceeds the top of the range, 245 MB, or any walls reading exceeds 10 MB. The straight-line fit over the four worst-case points is printed as
+// exceeds the top of the range, 245 MB (the median of the 3 runs), or any walls reading exceeds 10 MB. The straight-line fit over the four worst-case points is printed as
 // an estimate, with the MB per agent slope; it is not a gate.
 import { fork, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -57,6 +62,7 @@ import { bwrapUsable, hasBin } from '../test/fixtures/probes.mjs';
 import { canUnix, pidChildren, rssKb, treeRss, waitFor, waitSteady } from './measure.mjs';
 
 const COUNTS = [10, 20, 30, 40];
+const RUNS = 3;
 const DRIFT_AT = 20;
 const HOSTS = Array.from({ length: 10 }, (_, i) => `h${i}.test`);
 const SECRET = 'real-bench-secret-value-0123456789';
@@ -190,7 +196,12 @@ async function runCount(n, labelsDir, upstreamPort, upstreamCa, upstreamStats) {
     const wallsMax = Math.max(...walls);
     const wallsMean = walls.reduce((a, b) => a + b, 0) / n;
 
-    const reading = async () => { await ask('mem'); return mbOf(pid); };
+    let peakHeap = 0;
+    const reading = async () => {
+      const m = /** @type {any} */ (await ask('mem'));
+      peakHeap = Math.max(peakHeap, m.heapMB);
+      return mbOf(pid);
+    };
     const stats = async () => /** @type {any} */ (await ask('stats'));
     const idle = await reading();
 
@@ -331,7 +342,7 @@ async function runCount(n, labelsDir, upstreamPort, upstreamCa, upstreamStats) {
       && (await delta(afterCtl)).every((d) => d === 2),
     'the stalled filler and the probe to reach the gate once the body completes', 30000);
 
-    return { n, idle, after3600, worst, drift, wallsMean, wallsMax, tools: init.tools, tunnelsWorst, swaps, allowsDone };
+    return { n, idle, after3600, worst, drift, wallsMean, wallsMax, peakHeap, tools: init.tools, tunnelsWorst, swaps, allowsDone };
   } finally {
     for (const s of socks) { try { s.destroy(); } catch {} }
     for (const t of [...tunnels]) { try { t.destroy(); } catch {} }
@@ -365,21 +376,31 @@ const upstream = { port: UP_PORT, close: () => new Promise((r) => srv.close(r)) 
 let exit = 0;
 try {
   const labelsDir = makeLabels(root);
+  /** A run's number: its highest proxy reading. */
+  const topOf = (/** @type {any} */ r) => Math.max(r.idle, r.after3600, r.worst, r.drift?.after ?? 0);
+  /** Per count: the 3 run tops (in run order), their median, and the median run (its readings fill the table). @type {any[]} */
   const results = [];
   for (const n of COUNTS) {
-    const r = await runCount(n, labelsDir, upstream.port, upstreamCa, upstreamStats);
-    console.error(`  ${n} agents done (worst ${r.worst.toFixed(1)} MB, ${r.tunnelsWorst} live TLS tunnels)`);
-    results.push(r);
+    const runs = [];
+    for (let k = 0; k < RUNS; k++) {
+      const r = await runCount(n, labelsDir, upstream.port, upstreamCa, upstreamStats);
+      console.error(`  ${n} agents run ${k + 1}/${RUNS} done (top ${topOf(r).toFixed(1)} MB, worst ${r.worst.toFixed(1)} MB, ${r.tunnelsWorst} live TLS tunnels)`);
+      runs.push(r);
+    }
+    const byTop = [...runs].sort((a, b) => topOf(a) - topOf(b));
+    const med = byTop[Math.floor(RUNS / 2)];
+    results.push({ ...med, tops: runs.map(topOf), median: topOf(med),
+      peakHeap: Math.max(...runs.map((x) => x.peakHeap)), wallsMax: Math.max(...runs.map((x) => x.wallsMax)) });
   }
 
   const f = (/** @type {number} */ v) => v.toFixed(1);
   console.log('');
-  console.log(`HTTPS worst case: every request in its own MITM TLS tunnel, secret swapped on each allow. Proxy VmRSS (MB) after forced GC, own process, \`--max-semi-space-size=1\`; real gates (auto), ${results[0].tools}-key tools table (${OPS} labelled operations).`);
+  console.log(`HTTPS worst case: every request in its own MITM TLS tunnel, secret swapped on each allow. Proxy VmRSS (MB) after forced GC, own process, \`--max-semi-space-size=1\`; the table is the median run of ${RUNS} fresh runs per count; real gates (auto), ${results[0].tools}-key tools table (${OPS} labelled operations).`);
   console.log('');
-  console.log('| agents | idle | after 3600 allows | worst case held | walls mean/sandbox | walls max/sandbox | live TLS (worst) | swaps |');
-  console.log('|---|---|---|---|---|---|---|---|');
+  console.log('| agents | idle | after 3600 allows | worst case held | top of 3 runs | median top (gate) | peak heap | walls mean/sandbox | walls max/sandbox | live TLS (worst) | swaps |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of results) {
-    console.log(`| ${r.n} | ${f(r.idle)} | ${f(r.after3600)} | ${f(r.worst)} | ${f(r.wallsMean)} | ${f(r.wallsMax)} | ${r.tunnelsWorst} | ${r.swaps}/${r.allowsDone} |`);
+    console.log(`| ${r.n} | ${f(r.idle)} | ${f(r.after3600)} | ${f(r.worst)} | ${r.tops.map(f).join(' / ')} | ${f(r.median)} | ${f(r.peakHeap)} | ${f(r.wallsMean)} | ${f(r.wallsMax)} | ${r.tunnelsWorst} | ${r.swaps}/${r.allowsDone} |`);
   }
   const d = results.find((r) => r.drift);
   if (d?.drift) {
@@ -398,8 +419,7 @@ try {
   console.log(`Fit (straight line over the four worst-case points, an estimate, not a measurement): ${f(slope)} MB per agent + ${f(icpt)} MB.`);
   const over = [];
   for (const r of results) {
-    const m = Math.max(r.idle, r.after3600, r.worst, r.drift?.after ?? 0);
-    if (m > MAX_PROXY_MB) over.push(`proxy at ${r.n} agents ${f(m)} MB > ${MAX_PROXY_MB} MB`);
+    if (r.median > MAX_PROXY_MB) over.push(`proxy at ${r.n} agents median ${f(r.median)} MB (runs ${r.tops.map(f).join(' / ')}) > ${MAX_PROXY_MB} MB`);
   }
   for (const r of results) if (r.wallsMax > MAX_SANDBOX_MB) over.push(`walls max at ${r.n} agents ${f(r.wallsMax)} MB > ${MAX_SANDBOX_MB} MB`);
   console.log('');

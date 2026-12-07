@@ -89,7 +89,7 @@ describe('sbx run hosts lines', { skip }, () => {
     assert.ok(!/hosts refused/.test(h.out));
     const j = await sbx(cfg, ['--json'], curlCmd(), approveWhenAsked());
     const ev = j.out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.ev === 'hosts');
-    assert.deepEqual(ev, { ev: 'hosts', allowed: ['127.0.0.1'], refused: [] });
+    assert.deepEqual(ev, { ev: 'hosts', allowed: ['127.0.0.1'], refused: [], refusedMore: 0 });
     assert.ok(!/hosts allowed this run/.test(j.out), 'json mode prints the event, not the line');
   });
 

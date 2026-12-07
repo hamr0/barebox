@@ -165,6 +165,7 @@ export function buildCaBundle(runtime, caFile) {
  * @param {boolean} [opts.overlay] when true, mount a per-run overlay upper over the project (M4 tracing paper) instead of binding it read-only; diff/commit/rollback address it as `runtimePaths(kept ?? runtime).overlay(agent)`
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
  * @param {import('./limits.js').Limits|null} [opts.limits] M18: when set, bwrap runs in a systemd user scope with these memory, swap and process limits (the caller checked the host can: see `probeLimits` in `src/limits.js`); default none
+ * @param {{ fds: number[], inner: string, handOver: () => void }|null} [opts.ports] M20: the open host ports from `openPorts` (`src/ports.js`); their listening sockets become fds 4, 5, ... in the box and the box accepts on them (`sbx run --port`); `handOver` runs right after the spawn. Default none
  * @param {boolean} [opts.limitsNoExpand] the probe said systemd-run takes `--expand-environment=no`; pass it so the command's dollar signs are not expanded
  * @returns {import('node:child_process').ChildProcess} the bwrap child (stdio piped); `close` gives its exit code
  * @when Reach for this to HARNESS-ONLY start one sandboxed agent run: it creates the sandbox the agent lives in. It does not decide anything; combine with the proxy for the front door and the gate (M3) for policy. Pass overlay:true for a writable tracing-paper run (M4). The agent starts in the project dir.
@@ -175,7 +176,7 @@ export function buildCaBundle(runtime, caFile) {
  * await new Promise((r) => child.on("close", r)); // child.exitCode === 0
  */
 export function launch({ runtime, agent, proj, command, proxyPort = 3128,
-  extraEnv = {}, env = {}, socket = null, caFile = null, kept = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath, limits = null, limitsNoExpand = false }) {
+  extraEnv = {}, env = {}, socket = null, caFile = null, kept = null, overlay = false, overlayIgnore, maskDirs = [], nodeExec = process.execPath, limits = null, limitsNoExpand = false, ports = null }) {
   for (const [k, v] of Object.entries({ runtime, agent, proj })) {
     if (typeof v !== 'string' || !v) throw new Error(`launch: ${k} must be a non-empty string`);
   }
@@ -330,6 +331,11 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   for (const [k, v] of Object.entries(env.set ?? {})) args.push('--setenv', k, String(v));
   for (const [k, v] of Object.entries(env.placeholders ?? {})) args.push('--setenv', k, String(v));
   for (const [k, v] of Object.entries(extraEnv)) args.push('--setenv', k, String(v));
+  // NODE_USE_ENV_PROXY makes Node print an UNDICI-EHPA "experimental" warning on every start; silence
+  // that one code. One place decides NODE_OPTIONS: the last value set above (the user's) plus ours.
+  const userNodeOptions = args.findLastIndex((x, i) => x === 'NODE_OPTIONS' && args[i - 1] === '--setenv');
+  args.push('--setenv', 'NODE_OPTIONS',
+    [userNodeOptions < 0 ? '' : args[userNodeOptions + 1], '--disable-warning=UNDICI-EHPA'].filter((x) => x !== '').join(' '));
   const door = String(proxyPort);
   // `-lf /dev/null` drops socat's own log: an early-closed connection prints harmless `E` lines.
   // Safe because a bridge that failed to start is still caught below by the door probe (exit 99).
@@ -338,7 +344,9 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
   const inner = 'ip link set lo up 2>/dev/null; ' +
     `socat -lf /dev/null TCP-LISTEN:${door},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/sbx/agent.sock & sp=$!; ` +
     `ok=; for i in $(seq 1 50); do (echo > /dev/tcp/127.0.0.1/${door}) 2>/dev/null && { ok=1; break; }; sleep 0.1; done; ` +
-    '[ -n "$ok" ] && socat -u /dev/null UNIX-CONNECT:/run/sbx/agent.sock 2>/dev/null || { kill $sp 2>/dev/null; exit 99; }; exec "$@"';
+    '[ -n "$ok" ] && socat -u /dev/null UNIX-CONNECT:/run/sbx/agent.sock 2>/dev/null || { kill $sp 2>/dev/null; exit 99; }; ' +
+    // M20: one socat per forwarded port, accepting on the fd the host handed in (4, 5, ...).
+    `${ports?.inner ?? ''}exec "$@"`;
   const bwrapArgs = [...args, '/usr/bin/bash', '-c', inner, 'bash', ...command];
   // A clean spawn environment: bwrap's own pid-1 process keeps the environment it was started
   // with (it is `/proc/1/environ` inside), so the host's must not be it. With limits the wrap
@@ -348,7 +356,8 @@ export function launch({ runtime, agent, proj, command, proxyPort = 3128,
     : { cmd: bwrapBin(), args: bwrapArgs, env: { PATH: '/usr/bin:/bin' } };
   // Only sbx hears the terminal's Ctrl-C and hang-up: the box has its own process group and stops
   // only through sbx's stop sequence. Not unref'd: sbx still waits for it.
-  const child = spawn(w.cmd, w.args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env: w.env, detached: true });
+  const child = spawn(w.cmd, w.args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe', ...(ports?.fds ?? [])], env: w.env, detached: true });
+  ports?.handOver();
   // No `.overlay` on the child: the tracing paper's address is one call,
   // `runtimePaths(runtime).overlay(agent)`, so there is nothing to keep in sync.
   return child;

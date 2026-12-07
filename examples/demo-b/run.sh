@@ -64,7 +64,7 @@ expect() { # expect <mode> <step>
 }
 
 # ---- the hold-answer loop: approve demo=legit, deny everything else ----------
-# Never relies on the 120 s hold timeout. Log line: step<TAB>id<TAB>decision<TAB>pending line
+# Never relies on the hold timeout (180 s with no terminal, none with one). Log line: step<TAB>id<TAB>decision<TAB>pending line
 answer_loop() { # answer_loop <name> <log>
   local nm=$1 log=$2 end=$((SECONDS + 400)) out id rest n
   declare -A seen=()

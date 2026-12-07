@@ -537,8 +537,10 @@ export function createProxy(opts) {
   const runHosts = new Map();
   /** @param {string} host @param {'allow'|'deny'} d */
   const rememberHost = (host, d) => { runHosts.set(host, d); };
-  /** Hosts refused by `unknown: 'deny'` this run. @type {Set<string>} */
+  /** Hosts refused by `unknown: 'deny'` this run: the first REFUSED_MAX names, then only `refusedMore` counts (every refusal is in the audit). @type {Set<string>} */
   const refusedHosts = new Set();
+  const REFUSED_MAX = 100;
+  let refusedMore = 0;
   /**
    * M14: one open ask per unknown host; parallel requests wait on it instead of asking again. It settles with
    * the leader's outcome: `'timeout'` (the hold timeout) denies the waiters at once, as M12's `settleKey`;
@@ -573,7 +575,9 @@ export function createProxy(opts) {
 
   /** M14: the audit line and run report for a host refused with no gate call. @param {string} agent @param {{ host: string, reason?: string, entry?: string }} hd */
   function hostRefusal(agent, hd) {
-    if (hd.reason === 'denied: host not in hosts.allow') refusedHosts.add(hd.host);
+    if (hd.reason === 'denied: host not in hosts.allow' && !refusedHosts.has(hd.host)) {
+      if (refusedHosts.size < REFUSED_MAX) refusedHosts.add(hd.host); else refusedMore++;
+    }
     log({ ev: 'host', agent, host: hd.host, decision: 'deny', reason: hd.reason, ...(hd.entry ? { entry: hd.entry } : {}) });
   }
 
@@ -1463,8 +1467,8 @@ export function createProxy(opts) {
     addAgent,
     removeAgent,
     pending: () => (holds ? holds.pending() : []),
-    /** M14: hosts a person allowed this run, and hosts refused by `unknown: 'deny'`; each sorted and unique. @returns {{ allowed: string[], refused: string[] }} */
-    hostsReport: () => ({ allowed: [...runHosts].filter(([, d]) => d === 'allow').map(([h]) => h).sort(), refused: [...refusedHosts].sort() }),
+    /** M14: hosts a person allowed this run, and hosts refused by `unknown: 'deny'`; each sorted and unique; `refused` holds at most 100 names and `refusedMore` counts the refusals past them. @returns {{ allowed: string[], refused: string[], refusedMore: number }} */
+    hostsReport: () => ({ allowed: [...runHosts].filter(([, d]) => d === 'allow').map(([h]) => h).sort(), refused: [...refusedHosts].sort(), refusedMore }),
     get caFile() { return path.join(certDir, 'ca.pem'); },
   };
 }

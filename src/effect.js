@@ -58,7 +58,7 @@ function kindOf(name) {
  */
 function add(out, kind, path, value) {
   if (out[kind].length > LIST_MAX) return;
-  out[kind].push({ path: path.slice(0, PATH_CAP), value: maskCards(String(value)).slice(0, VALUE_CAP) });
+  out[kind].push({ path: maskCards(path).slice(0, PATH_CAP), value: maskCards(String(value)).slice(0, VALUE_CAP) });
 }
 
 /**

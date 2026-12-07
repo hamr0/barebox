@@ -271,7 +271,7 @@ describe('A3 the run keeps a person\'s answers', () => {
       assert.equal(t.asks.length, 1);
       assert.equal((await plainReq(t, 'unix', 'shared.test', HP, '/', { agent: 'b' })).status, 200);
       assert.equal(t.asks.length, 1, 'B was not asked again');
-      assert.deepEqual(t.proxy.hostsReport(), { allowed: ['shared.test'], refused: [] });
+      assert.deepEqual(t.proxy.hostsReport(), { allowed: ['shared.test'], refused: [], refusedMore: 0 });
     } finally { await t.close(); }
   });
   it('a person\'s deny is kept: the second request is 403 with no ask', T, async () => {
@@ -293,7 +293,21 @@ describe('A3 the run keeps a person\'s answers', () => {
       assert.equal(t.asks.length, 1);
       assert.equal((await plainReq(t, 'unix', 'slow.test', HP)).status, 403);
       assert.equal(t.asks.length, 2, 'asked again after the timeout');
-      assert.deepEqual(t.proxy.hostsReport(), { allowed: [], refused: [] });
+      assert.deepEqual(t.proxy.hostsReport(), { allowed: [], refused: [], refusedMore: 0 });
+    } finally { await t.close(); }
+  });
+});
+
+describe('A3b the refused-hosts list is capped', () => {
+  it('130 distinct refused hosts plus a repeat: 100 names kept, the other 30 only counted, the repeat not counted', T, async () => {
+    const t = await rig({ proxyOpts: { hosts: { unknown: 'deny' } } });
+    try {
+      const names = Array.from({ length: 130 }, (_, i) => `h${String(i).padStart(3, '0')}.test`);
+      for (const h of [...names, names[0]]) assert.equal((await plainReq(t, 'unix', h, HP)).status, 403, h);
+      const rep = t.proxy.hostsReport();
+      assert.equal(rep.refused.length, 100);
+      assert.equal(rep.refusedMore, 30);
+      assert.ok(rep.refused.includes(names[0]) && !rep.refused.includes(names[129]));
     } finally { await t.close(); }
   });
 });
@@ -413,7 +427,7 @@ describe('A5 run() modes', { skip: CAN_RUN ? false : 'needs bwrap, socat and cur
   it('unknown: deny: refused at once with no ask; the host is in the report', { timeout: 60000 }, async () => {
     const a = await go({ mode: 'auto', hosts: { unknown: 'deny' }, command: curl('127.0.0.1') });
     assert.match(a.out, /CODE:403/); assert.equal(a.asks.length, 0);
-    assert.deepEqual(a.res.hosts, { allowed: [], refused: ['127.0.0.1'] });
+    assert.deepEqual(a.res.hosts, { allowed: [], refused: ['127.0.0.1'], refusedMore: 0 });
   });
   it('default (ask): a person\'s allow is reported', { timeout: 60000 }, async () => {
     const asks = [];
@@ -423,6 +437,6 @@ describe('A5 run() modes', { skip: CAN_RUN ? false : 'needs bwrap, socat and cur
       stdout: out, stderr: sink(), timeoutMs: 5000, onAsk: async (a) => { asks.push(a); return { decision: 'allow' }; } });
     assert.match(out.text(), /CODE:200/);
     assert.equal(asks.length, 1); assert.match(asks[0].rule, /newHost/);
-    assert.deepEqual(res.hosts, { allowed: ['127.0.0.1'], refused: [] });
+    assert.deepEqual(res.hosts, { allowed: ['127.0.0.1'], refused: [], refusedMore: 0 });
   });
 });

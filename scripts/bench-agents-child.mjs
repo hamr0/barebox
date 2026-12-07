@@ -61,7 +61,8 @@ const handlers = {
     return { socks };
   },
   async stats() { return { checks: { ...checks }, labelledAllows, pending: proxy.pending().length }; },
-  async mem() { return {}; },
+  // The same forced GC as every reply, then the live heap: the parent prints the peak beside RSS.
+  async mem() { global.gc?.(); return { heapMB: process.memoryUsage().heapUsed / 1048576 }; },
   async close() { await proxy?.close(); process.exit(0); },
 };
 
