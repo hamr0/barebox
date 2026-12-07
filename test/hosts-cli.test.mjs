@@ -66,6 +66,12 @@ describe('sbx run hosts lines', { skip }, () => {
     assert.match(d.err, /^hosts: 0 allowed, 0 denied in config; other hosts are refused \(no terminal\)$/m, d.err);
   });
 
+  it('trust: the start line and the run agree that an unknown host passes', { timeout: 90000 }, async () => {
+    const r = await sbx(null, ['--mode', 'trust'], curlCmd());
+    assert.match(r.err, /^hosts: 0 allowed, 0 denied in config; other hosts pass \(trust\)$/m, r.err);
+    assert.match(r.out, /CODE:200/, r.out + r.err);
+  });
+
   it('no terminal: an unknown host is refused at once and listed on the end line', { timeout: 90000 }, async () => {
     const r = await sbx(null, [], curlCmd());
     assert.equal(r.code, 0, r.err);
