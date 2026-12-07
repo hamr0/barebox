@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The end line lists at most 100 refused hosts (`hosts refused (not in hosts.allow): [...] +N more refusals (see the audit)`); every refusal is still in the audit with its method and URL. The result's `hosts` gains `refusedMore` (the refusals past the 100 names), and the `--json` `hosts` event carries it too.
+
+### Fixed
+
+- A kept folder from `sbx run --overlay` can be removed with `rm -rf`: the kernel's mode-000 `work/work` scratch folder is emptied when the run ends. The undo layer is untouched (`sbx diff`, `commit` and `rollback` work as before).
+- A refused `sbx run` (for example `--name` with `SBX_RUNTIME` set, exit 2) no longer leaves an empty kept folder behind.
+- A card number used as a field name in a body no longer shows unmasked in an ask's effect lines.
+
 ## [0.18.0] - 2026-12-07
 
 ### Added

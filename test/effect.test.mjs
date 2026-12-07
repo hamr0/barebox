@@ -105,4 +105,14 @@ describe('findEffect', () => {
     assert.equal(e.recipient.length, 1);
     assert.ok(e.recipient.every((f) => f.path.length <= 200), `longest ${Math.max(...e.recipient.map((f) => f.path.length))}`);
   });
+
+  it('a card number used as a key name is masked in the path (JSON and form)', () => {
+    const card = '4111111111111111';
+    for (const [body, type] of [[`{"${card}":{"to":"x"}}`, JSON_T], [`${card}[to]=x`, FORM_T]]) {
+      const e = findEffect(body, type, 'plain');
+      assert.equal(e.recipient.length, 1, body);
+      assert.equal(e.recipient[0].path.includes(card), false, e.recipient[0].path);
+      assert.match(e.recipient[0].path, /\*{12}1111/, e.recipient[0].path);
+    }
+  });
 });

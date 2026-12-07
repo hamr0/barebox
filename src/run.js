@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import { createProxy } from './proxy.js';
 import { createRuntime, endRuntime, keptDir, runtimePaths } from './runtime.js';
 import { launch } from './launcher.js';
-import { upperIsEmpty, DEFAULT_IGNORE } from './overlay.js';
+import { upperIsEmpty, emptyDir, DEFAULT_IGNORE } from './overlay.js';
 import { MODES, gateFor } from './policy.js';
 import { loadSecrets } from './secrets.js';
 import { probeLimits, resolveLimits, unitName, watchScope, readBack } from './limits.js';
@@ -162,7 +162,7 @@ function signalAll(pids, sig) {
  * @param {{ memoryMB?: number, swapMB?: number, programs?: number }|null} [opts.limits] M18 size limits; see {@link RunOptions}
  * @param {((info: { applied: boolean, reason?: string, limits?: import('./limits.js').Limits }) => void)|null} [opts.onLimits] called once before the sandbox starts; see {@link RunOptions}
  * @param {string[]} [opts.overlayIgnore] path segments invisible to the overlay (default `node_modules`; see overlay.js Q3)
- * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[] }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit }, boxError: string|null }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14), the limits (M18: whether they applied, why not, and which were hit), and `boxError` (the last `bwrap: ` line the box wrote to stderr, set only when bwrap's status fd reported no exit of the command, else null: the box never started, so nothing of the agent ran; the stderr you get is not changed)
+ * @returns {Promise<{ exit: number, how: 'exit'|'signal'|'limit', signal: string|null, graceMs: number, asksRefused: number, asks: AskRecord[], audit: string, changed: boolean, runtime: string, kept: string, hosts: { allowed: string[], refused: string[], refusedMore: number }, limits: { applied: boolean, reason?: string, hit: import('./limits.js').LimitsHit }, boxError: string|null }>} the agent process exit code, how the run ended (`exit`: the command ended; `signal`: `signal` aborted it; `limit`: the memory limit killed it), the signal name when one was given, ms from SIGTERM to the agent's end, how many asks were refused at the stop, the collected ask records, the JSONL audit log path, whether the undo layer holds any change (`changed`; the list is `diffOverlay`), the live runtime dir (gone when the run made it), the kept dir (audit and undo layer), the hosts a person allowed or `unknown: 'deny'` refused (M14; `refused` holds at most 100 names, `refusedMore` counts the refusals past them), the limits (M18: whether they applied, why not, and which were hit), and `boxError` (the last `bwrap: ` line the box wrote to stderr, set only when bwrap's status fd reported no exit of the command, else null: the box never started, so nothing of the agent ran; the stderr you get is not changed)
  * @when Reach for this to HARNESS-ONLY run one sandboxed agent start-to-finish in a single call: it starts the proxy, sandboxes the command, answers holds, and returns the exit code with the ask and audit trail (plus whether the undo layer changed).
  * @fails Rejects on a missing/unreadable `proj`, an empty `command`, a bad `mode`, a misshapen `onAsk`, a `secrets` entry with no value (a `fromEnv` variable missing from this process's environment; the message names the secret, never a value), a proxy that never becomes ready, a `launch` that throws (uncommitted overlay changes, a runtime inside the project — the proxy is closed first), or an undo layer that cannot be read at the end. The agent's own nonzero exit is returned as `exit`, never thrown.
  * @example
@@ -259,7 +259,7 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
   let boxError = null;
   /** @type {import('./limits.js').LimitsHit} */
   let hit = { memory: false, processes: 0 };
-  let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]) };
+  let hostsSeen = { allowed: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]), refusedMore: 0 };
   // The abort's reason, when the caller named a signal (`sbx` passes `SIGINT`, `SIGHUP`, `SIGTERM`).
   const stoppedBy = () => (typeof signal?.reason === 'string' && /^SIG[A-Z0-9]+$/.test(signal.reason) ? signal.reason : null);
   try {
@@ -352,6 +352,10 @@ export async function run({ proj, command, mode = 'auto', onAsk = null,
     proxy.note({ ev: 'end', note: `end ${endHow}`, kept: keep, how: endHow, exit: exit ?? null, signal: how === 'signal' ? stoppedBy() : null, limit: hit, graceMs, asksRefused });
     await proxy.close();
     try { endRuntime(rt, owned); } catch {}
+    // The kernel leaves a mode-000 work/work in the overlay's scratch dir, which `rm -rf` cannot remove.
+    if (overlay) {
+      try { emptyDir(runtimePaths(keep).overlay(agent).work); } catch {}
+    }
   }
   // The end only asks whether the undo layer holds anything (one shallow readdir); the list is `sbx diff`.
   let changed = false;

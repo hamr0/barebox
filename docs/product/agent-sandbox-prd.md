@@ -272,7 +272,7 @@ Ideas with no order and no decision yet.
 | Body placeholder swap | For cards, for example `{{CARD}}` in a form body. |
 | Per-step snapshots | Per-step undo of the upper layer. |
 | Undo by default, cheaply | A start baseline of sizes and times instead of reading every file (M19 measured +1.2 s per run with the full read); measure on a big repo before deciding (Dec 6, user). |
-| Phone push approvals | |
+| Phone push approvals | A web or chat page for asks as well as the terminal (trueforge answers tool approvals in its chat UI, Dec 7). Same one ask channel (asks/ -> answers/). |
 | Landlock / seccomp hardening | |
 | GraphQL / gRPC parsing | |
 | Llama end-of-run summary | Plain-language summary of the diff and audit log, flags off-task changes; model output treated as untrusted. Optional. |
@@ -280,6 +280,10 @@ Ideas with no order and no decision yet.
 | Windows (WSL2) | Not pursued (Dec 6, user): no Windows to test on. |
 | `multipart/form-data` text fields | In the M10 body view, for the Mailgun recipient in the M11 question (optional backlog, Nov 11). |
 | `br` and zstd body decoding | Only if a real client needs it; the decoder window (up to 16 MB, sender-chosen) needs its own bench (optional backlog, Nov 11). |
+| Runs under an agent harness | Position barebox as the box around a harness, not a rival: an agent built on a harness such as trueforge runs inside `sbx run` like Claude Code does. Its approvals cover tool calls; barebox covers what actually leaves the machine. One README line; a real run under a harness before claiming it (Dec 7). |
+| Published benchmarks | A short page with the bench method and numbers (start time, proxy memory at 10-40 agents), as harness projects publish (Dec 7). The memory gate change (median of 3, peak heap) lands first. |
+
+**Reference, Dec 7: trueforge** (github.com/truefoundry/trueforge; README read only, docs pages not read). An open-source agent harness (MIT, TypeScript, Node >=22.14): it runs the agent loop, tools, skills and sessions, with a chat UI, HTTP API and SDKs; local with SQLite, hosted with Postgres, Redis, Docker/Helm. Sandboxing is one tool the agent calls, on Daytona (a remote service); approvals are for tool calls and ask-the-user questions in its chat. The README does not mention egress control, secret swapping, file undo, resource limits or a request audit. A different layer from barebox: it could run inside `sbx run`.
 
 **Go verdict, verbatim** (docs/archive/agent-sandbox-prd.md:798-800):
 

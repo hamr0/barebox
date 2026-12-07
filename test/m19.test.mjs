@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { createProxy } from '../src/proxy.js';
 import { run, endText } from '../src/run.js';
 import { seams, probeLimits } from '../src/limits.js';
-import { upperIsEmpty } from '../src/overlay.js';
+import { upperIsEmpty, diffOverlay } from '../src/overlay.js';
 import { endRuntime, keptDir, keptParent, newestKept, runtimePaths } from '../src/runtime.js';
 import { bwrapUsable, hasBin } from './fixtures/probes.mjs';
 import { startHttp } from './fixtures/upstream.mjs';
@@ -123,6 +123,19 @@ describe('kept dir (no sandbox needed)', () => {
     assert.equal(upperIsEmpty(up, new Set(['node_modules'])), true);
     writeFileSync(join(up, 'f.txt'), 'x');
     assert.equal(upperIsEmpty(up, new Set(['node_modules'])), false);
+  });
+
+  it('a refused `sbx run` (SBX_RUNTIME with --name, exit 2) leaves no kept folder behind', async () => {
+    const runs = join(root, 'refused-runs');
+    const xdg = join(root, 'refused-xdg');
+    mkdirSync(join(xdg, 'barebox'), { recursive: true });
+    writeFileSync(join(xdg, 'barebox', 'config.json'), JSON.stringify({ runsDir: runs }));
+    const r = await new Promise((resolve) => execFile('node', [CLI, 'run', '--name', 't2', '--', 'true'],
+      { env: { ...process.env, XDG_CONFIG_HOME: xdg, SBX_RUNTIME: join(root, 'rt-refused') } },
+      (e, _o, stderr) => resolve({ code: e ? e.code : 0, stderr })));
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /give --name or SBX_RUNTIME, not both/);
+    assert.deepEqual(existsSync(runs) ? readdirSync(runs) : [], []);
   });
 
   it('endRuntime: a dir the run made goes; any other keeps its place and loses the run-only folders', () => {
@@ -458,6 +471,27 @@ describe('a run ends one way (needs bwrap, unix sockets, socat, curl)', { skip: 
       const r = sbx(['run', '--overlay', '--', 'true']);
       assert.equal((await r.closed).code, 0, r.err());
       assert.match(r.err(), /^undo: no changes$/m);
+    });
+
+    it('--overlay: the kept folder can be removed with rm -rf (the kernel\'s mode-000 work/work is emptied at the end)', { timeout: 60000 }, async () => {
+      const r = sbx(['run', '--overlay', '--', 'bash', '-c', 'rm a.txt; mkdir d; echo y > d/z']);
+      assert.equal((await r.closed).code, 0, r.err());
+      const kept = keptOf(r);
+      // Node's rmSync removes an empty mode-000 dir; coreutils `rm -rf` (what a person runs) cannot.
+      const rm = await new Promise((resolve) => execFile('rm', ['-rf', kept], (e, _o, stderr) => resolve({ code: e ? e.code : 0, stderr })));
+      assert.equal(rm.code, 0, rm.stderr);
+      assert.ok(!existsSync(kept));
+    });
+
+    it('--overlay: emptying the work dir leaves the undo layer whole: diff still lists the deletion', { timeout: 60000 }, async () => {
+      const r = sbx(['run', '--overlay', '--', 'bash', '-c', 'rm a.txt; mkdir d; echo y > d/z']);
+      assert.equal((await r.closed).code, 0, r.err());
+      const kept = keptOf(r);
+      assert.deepEqual(readdirSync(join(kept, 'overlay', 'agent', 'work')), [], 'the kernel scratch is gone at the end');
+      const changes = diffOverlay({ runtime: kept, agent: 'agent' });
+      assert.ok(changes.some((c) => c.path === 'a.txt' && c.status === 'deleted'), JSON.stringify(changes));
+      assert.ok(changes.some((c) => c.path === 'd/z' && c.status === 'added'), JSON.stringify(changes));
+      rmSync(kept, { recursive: true, force: true });
     });
 
     it('a normal run: no "could not start" line, boxError null (library and --json), the undo line still printed', { timeout: 60000 }, async () => {

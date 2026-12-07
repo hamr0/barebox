@@ -304,6 +304,8 @@ async function run(args) {
   if (name !== undefined) {
     try { assertAgentName(name); } catch (e) { err(e instanceof Error ? e.message : String(e)); process.exit(2); }
   }
+  // Every check that can exit comes before the kept dir is made, so a refused run leaves nothing behind.
+  const namedRt = name !== undefined ? needRuntime(name, true) : null;
   /** @type {string} */
   let kept;
   try {
@@ -314,7 +316,7 @@ async function run(args) {
   }
   // A dir `sbx` makes itself goes when the run ends; `--name` and SBX_RUNTIME keep theirs.
   const ownsRuntime = name === undefined && !process.env.SBX_RUNTIME;
-  const runtime = name !== undefined ? needRuntime(name, true) : (process.env.SBX_RUNTIME || createRuntime());
+  const runtime = namedRt ?? (process.env.SBX_RUNTIME || createRuntime());
   const node = hostNode(process.execPath, process.env.HOME || '/root', process.cwd());
   if (node.refused) err(`barebox: not exposing Node at ${node.dir} (${node.refused}); the sandbox uses /usr/bin/node if present`);
   // Agent-controlled bytes, sanitized before they reach a terminal or a JSON consumer.
@@ -459,12 +461,12 @@ function endLines(result, { json, undo }) {
     err(`sbx: the sandbox could not start: ${boxError}`);
     if (apparmorRestricted()) err('sbx: Ubuntu\'s AppArmor blocks unprivileged sandboxes here (kernel.apparmor_restrict_unprivileged_userns=1); one-time fix: https://github.com/hamr0/barebox/blob/main/docs/wiki/guide.md#ubuntu-2404');
   }
-  const { allowed, refused } = result.hosts;
+  const { allowed, refused, refusedMore } = result.hosts;
   if (json) {
-    if (allowed.length || refused.length) out(JSON.stringify({ ev: 'hosts', allowed, refused }));
+    if (allowed.length || refused.length) out(JSON.stringify({ ev: 'hosts', allowed, refused, refusedMore }));
   } else {
     if (allowed.length) out(`hosts allowed this run (add to hosts.allow): ${JSON.stringify(allowed)}`);
-    if (refused.length) out(`hosts refused (not in hosts.allow): ${JSON.stringify(refused)}`);
+    if (refused.length) out(`hosts refused (not in hosts.allow): ${JSON.stringify(refused)}${refusedMore > 0 ? ` +${refusedMore} more refusals (see the audit)` : ''}`);
     err(`kept: ${kept}${cleared ? ' (cleared on reboot)' : ''}`);
     if (undo && !boxError) err(result.changed ? `undo: changes waiting — review with: ${review}` : 'undo: no changes');
   }

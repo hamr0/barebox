@@ -357,7 +357,7 @@ function chmodTree(p) {
 
 /** Empty a dir, tolerating mode-000 debris and whiteout orphans (chmod-then-rm, never following symlinks). */
 
-function emptyDir(dir) {
+export function emptyDir(dir) {
   mkdirSync(dir, { recursive: true });
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);

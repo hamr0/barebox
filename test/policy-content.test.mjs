@@ -45,6 +45,14 @@ describe('gateFor: default content patterns are off', () => {
   });
 });
 
+describe('gateFor: bareguard\'s net check', () => {
+  it('gateFor keeps bareguard\'s net check open: barebox decides hosts', async () => {
+    for (const url of ['https://not-listed.example/a', 'http://127.0.0.1/']) {
+      assert.deepEqual(await decide('auto', 'GET', url), { outcome: 'allow', rule: 'rwx.allow' }, url);
+    }
+  });
+});
+
 /** Run `fn` with `env` set on process.env, restoring every key afterwards. */
 async function withEnv(env, fn) {
   const saved = {};
